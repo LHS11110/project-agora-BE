@@ -119,3 +119,20 @@ FE 검증: `node tests/integration/agent-continuity.mjs`는 요청 중 연결 �
 
 
 대화 선택 목록의 삭제 버튼은 대화 작성자와 캔버스 관리자에게 표시된다. `agent/session_delete` 요청은 기존 캔버스 WebSocket을 통해 브로커와 C++로 전달되며 C++와 Redis Lua가 삭제 권한을 확인한다. 실행 중인 대화와 사용자별 빈 대화는 삭제할 수 없다. 삭제 시 요약·메시지·턴 중복 실행 기록·목록 인덱스를 함께 제거하고 세션 변경 알림을 전파한다. 캔버스 객체는 삭제하지 않는다. 현재 열어둔 대화가 삭제되면 새 대화로 이동한다.
+
+## 시연용 Codex CLI 백엔드
+
+`agent/.env`에 `AGENT_LOCAL_BACKEND=codex`를 두면 캔버스의 AI 에이전트 요청(`provider: local`)을 로컬 모델 대신 Codex CLI(`codex exec`)가 처리한다. 캔버스 화면에는 모델·제품 이름 없이 "AI 에이전트"로만 표시된다. 값을 지우고 컨테이너를 다시 만들면 로컬 모델로 돌아간다.
+
+- Codex는 요청마다 0700 임시 디렉터리의 Unix 소켓으로 같은 캔버스 MCP 도구(list/get/create/patch, 삭제 없음)에만 접근한다. `agora_agent.mcp_stdio_proxy`가 Codex의 stdio를 그 소켓에 잇는다.
+- Codex 자체 도구(셸, 파일, 웹 검색, 이미지, 플러그인, 하위 에이전트 등)는 끄고 샌드박스는 read-only다. 이 버전은 MCP 도구를 code mode로 호출하므로 code mode만 켜 두며, 그 JavaScript 런타임에는 파일·네트워크 접근이 없다.
+- Codex 프로세스에는 `PATH`, `HOME`, `CODEX_HOME`만 넘기고 다른 서비스 비밀값은 넘기지 않는다. 프롬프트는 명령줄이 아니라 stdin으로 전달한다.
+- 로그인은 운영자 개인 Codex 로그인과 분리된 `agora-agent-codex` 볼륨에 한 번 저장한다. 토큰을 복사하면 서로의 refresh token을 무효화할 수 있으므로 복사하지 않는다.
+
+```sh
+docker run --rm -it --user 10001:10001 --network agora-agent-egress \
+  -e HOME=/var/lib/agora-agent/codex -e CODEX_HOME=/var/lib/agora-agent/codex \
+  -v agora-agent-codex:/var/lib/agora-agent/codex agora-agent:local codex login --device-auth
+```
+
+주의: 이 모드에서는 요청과 필요한 캔버스 내용이 외부 모델 서비스로 전송된다. 이용약관·개인정보 처리방침의 "로컬 모델에서 처리" 문구와 다르므로 시연 계정·데이터로만 사용한다.

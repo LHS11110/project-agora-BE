@@ -185,9 +185,12 @@ services:
       AGENT_SOCKET: /run/agora-agent/agent.sock
     volumes:
       - agent-socket:/run/agora-agent
+      # Codex CLI login and state for AGENT_LOCAL_BACKEND=codex; empty unless logged in.
+      - agent-codex:/var/lib/agora-agent/codex
     networks: [agent-egress]
-    mem_limit: 512m
-    pids_limit: 64
+    # Headroom for the Codex CLI process tree during demonstrations.
+    mem_limit: 1g
+    pids_limit: 256
     healthcheck:
       test: ["CMD", "python", "-c", "import socket,json;s=socket.socket(socket.AF_UNIX);s.settimeout(3);s.connect('/run/agora-agent/agent.sock');s.sendall(b'{\"operation\":\"status\"}'+bytes([10]));assert json.loads(s.recv(4096))['ready']"]
       interval: 15s
@@ -329,6 +332,8 @@ networks:
 volumes:
   agent-socket:
     name: agora-agent-socket
+  agent-codex:
+    name: agora-agent-codex
   spring-resources:
     name: agora-backend-spring-resources
 

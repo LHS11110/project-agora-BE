@@ -2,6 +2,7 @@ import asyncio, json, os, signal, stat
 from pathlib import Path
 from dotenv import load_dotenv
 from .engine import run_turn
+from .codex_engine import CodexUnavailable, PUBLIC_MODEL, codex_ready, codex_turn
 from .settings import options
 from .providers import LOCAL_MODEL, LOCAL_OLLAMA_URL
 import anthropic
@@ -29,9 +30,18 @@ async def local_model_ready():
         return False
 
 
+def codex_backend():
+    """Demo switch: canvas 'local' turns run through the Codex CLI instead of Ollama."""
+    return os.getenv("AGENT_LOCAL_BACKEND", "").strip().lower() == "codex"
+
+
 def public_error(error):
     if isinstance(error, BaseExceptionGroup):
         return public_error(error.exceptions[0])
+    if isinstance(error, CodexUnavailable):
+        if str(error) == "AGENT_NOT_CONFIGURED":
+            return {"error": "AGENT_NOT_CONFIGURED", "message": "서버에서 AI 에이전트를 사용할 수 없습니다."}
+        return {"error": "AGENT_FAILED", "message": "AI 에이전트 요청에 실패했습니다. 잠시 후 다시 시도해주세요."}
     if isinstance(error, ValueError) and str(error) == "AGENT_API_KEY_INVALID":
         return {"error":"AGENT_API_KEY_INVALID","message":"이 연결에 허용된 개발자 API 키를 확인해주세요."}
     if isinstance(error, ValueError) and str(error) == "AGENT_OPTIONS_INVALID":
@@ -113,8 +123,10 @@ async def serve(reader, writer):
         config["max_tokens"] = min(config["max_tokens"], 768)
         if payload.get("operation") == "status":
             await send({
-                "defaults": config, "ready": True, "configured": await local_model_ready(),
-                "credential_source": "none", "provider": "local", "model": LOCAL_MODEL,
+                "defaults": config, "ready": True,
+                "configured": codex_ready() if codex_backend() else await local_model_ready(),
+                "credential_source": "none", "provider": "local",
+                "model": PUBLIC_MODEL if codex_backend() else LOCAL_MODEL,
             })
             return
         if payload.get("operation") != "run":
@@ -126,7 +138,7 @@ async def serve(reader, writer):
             or not 1 <= len(payload["message"]) <= 8000
         ):
             raise ValueError("Invalid message")
-        if not await local_model_ready():
+        if not codex_backend() and not await local_model_ready():
             await send({"error": "AGENT_NOT_CONFIGURED", "message": "서버의 로컬 모델을 사용할 수 없습니다."})
             return
         anchor = payload.get("anchor")
@@ -146,15 +158,19 @@ async def serve(reader, writer):
             )
             return
         async with semaphore:
-            async with asyncio.timeout(
-                min(220, int(os.getenv("AGENT_TIMEOUT_SECONDS", "210")))
-            ):
-                result = await run_turn({
+            limit = min(220, int(os.getenv("AGENT_TIMEOUT_SECONDS", "210")))
+            async with asyncio.timeout(limit):
+                turn = {
                     "message": payload["message"],
                     "anchor": anchor,
                     "options": config,
                     "selected_ids": payload.get("selected_ids", []),
-                }, bridge, progress)
+                }
+                if codex_backend():
+                    # Leave room to report the timeout before the daemon's own deadline.
+                    result = await codex_turn(turn, bridge, progress, timeout=max(30, limit - 10))
+                else:
+                    result = await run_turn(turn, bridge, progress)
                 await send(result)
     except TimeoutError:
         try:
