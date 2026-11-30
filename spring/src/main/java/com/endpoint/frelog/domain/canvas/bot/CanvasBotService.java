@@ -46,8 +46,13 @@ public class CanvasBotService {
     }
     @Transactional(readOnly=true) public List<Bot> list(int canvasId,CustomUserDetails caller){manager(canvasId,caller);return users.findByOauthProviderAndOauthIdStartingWith(PROVIDER,canvasId+":").stream().map(this::view).toList();}
     private User target(int canvasId,long botId){User user=users.findById(botId).orElseThrow(()->new CustomException(ErrorCode.USER_NOT_FOUND));if(!isBot(user)||canvasId(user)!=canvasId)throw new CustomException(ErrorCode.ACCESS_DENIED);return user;}
-    @Transactional public void revoke(int canvasId,long botId,CustomUserDetails caller){manager(canvasId,caller);User user=target(canvasId,botId);user.setStatus(UserStatus.SUSPENDED);user.setPasswordHash(null);users.save(user);}
-    @Transactional public Created rotate(int canvasId,long botId,CustomUserDetails caller){manager(canvasId,caller);User user=target(canvasId,botId);if(!user.isActive())throw new CustomException(ErrorCode.BAD_REQUEST,"폐기된 봇은 다시 활성화할 수 없습니다.");String raw=secret();user.setPasswordHash("bot-sha256:"+hash(raw));users.save(user);return new Created(view(user),PREFIX+botId+"."+raw);}
+    private com.endpoint.frelog.domain.auth.session.BrokerRevocations revocations;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void setRevocations(com.endpoint.frelog.domain.auth.session.BrokerRevocations revocations){this.revocations=revocations;}
+    // A revoked or rotated bot secret must not keep sockets opened with the old one.
+    private void closeSockets(long botId){if(revocations!=null)revocations.user(botId);}
+    @Transactional public void revoke(int canvasId,long botId,CustomUserDetails caller){manager(canvasId,caller);User user=target(canvasId,botId);user.setStatus(UserStatus.SUSPENDED);user.setPasswordHash(null);users.save(user);closeSockets(botId);}
+    @Transactional public Created rotate(int canvasId,long botId,CustomUserDetails caller){manager(canvasId,caller);User user=target(canvasId,botId);if(!user.isActive())throw new CustomException(ErrorCode.BAD_REQUEST,"폐기된 봇은 다시 활성화할 수 없습니다.");String raw=secret();user.setPasswordHash("bot-sha256:"+hash(raw));users.save(user);closeSockets(botId);return new Created(view(user),PREFIX+botId+"."+raw);}
     @Transactional(readOnly=true) public Identity authenticate(String token){
         try{
             if(token==null||!token.matches("agora_bot_[0-9]{1,10}\\.[A-Za-z0-9_-]{43}"))return null;

@@ -60,6 +60,13 @@ public class AuthSessionService {
         this.idleLifetime=Duration.ofMillis(idleMs);this.maxLifetime=Duration.ofMillis(maxMs);
     }
 
+    private BrokerRevocations revocations;
+
+    /** Optional so the service still works (and tests construct it) without a broker. */
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void setRevocations(BrokerRevocations revocations){this.revocations=revocations;}
+    private void closeSockets(String sessionId){if(revocations!=null)revocations.session(sessionId);}
+
     private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
     private String secret(){byte[] bytes=new byte[32];random.nextBytes(bytes);return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);}
     private static String hash(String value){
@@ -92,7 +99,7 @@ public class AuthSessionService {
             var replayed=sessions.lockByPreviousHash(presented).orElse(null);
             if(replayed!=null&&replayed.revokedAt==null){
                 if(replayed.rotatedAt!=null&&replayed.rotatedAt.plus(ROTATION_GRACE).isAfter(now))throw new Rejected("REFRESH_RACE");
-                replayed.revokedAt=now;sessions.save(replayed);
+                replayed.revokedAt=now;sessions.save(replayed);closeSockets(replayed.id);
             }
             clearCookie(response);throw new Rejected("SESSION_REVOKED");
         }
@@ -100,7 +107,7 @@ public class AuthSessionService {
         if(s.revokedAt!=null||!s.expiresAt.isAfter(now)){clearCookie(response);throw new Rejected("SESSION_EXPIRED");}
         if(s.clientIp!=null&&!s.clientIp.equals(request.getRemoteAddr()))throw new Rejected("CLIENT_IP_CHANGED");
         User user=users.findById(s.userId).orElse(null);
-        if(user==null||!user.isActive()){s.revokedAt=now;sessions.save(s);clearCookie(response);throw new Rejected("SESSION_REVOKED");}
+        if(user==null||!user.isActive()){s.revokedAt=now;sessions.save(s);closeSockets(s.id);clearCookie(response);throw new Rejected("SESSION_REVOKED");}
         String next=secret();
         s.previousHash=presented;s.refreshHash=hash(next);s.rotatedAt=now;s.expiresAt=nextExpiry(s,now);
         sessions.save(s);
@@ -117,16 +124,19 @@ public class AuthSessionService {
     @Transactional
     public void logout(String accessSessionId, HttpServletRequest request, HttpServletResponse response) {
         var now=now();
-        if(accessSessionId!=null)sessions.findById(accessSessionId).ifPresent(s->{if(s.revokedAt==null){s.revokedAt=now;sessions.save(s);}});
+        if(accessSessionId!=null)sessions.findById(accessSessionId).ifPresent(s->{if(s.revokedAt==null){s.revokedAt=now;sessions.save(s);closeSockets(s.id);}});
         String raw=readCookie(request);
-        if(raw!=null)sessions.lockByRefreshHash(hash(raw)).ifPresent(s->{if(s.revokedAt==null){s.revokedAt=now;sessions.save(s);}});
+        if(raw!=null)sessions.lockByRefreshHash(hash(raw)).ifPresent(s->{if(s.revokedAt==null){s.revokedAt=now;sessions.save(s);closeSockets(s.id);}});
         clearCookie(response);
     }
 
     /** Revokes every session of the user except {@code keepSessionId} (null revokes all). */
     @Transactional
     public int revokeAll(Long userId, String keepSessionId) {
-        return userId==null?0:sessions.revokeAll(userId,keepSessionId,now());
+        if(userId==null)return 0;
+        int revoked=sessions.revokeAll(userId,keepSessionId,now());
+        if(revocations!=null)revocations.userExcept(userId,keepSessionId);
+        return revoked;
     }
 
     /** Session id of the access token on the current request, if any. */

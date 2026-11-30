@@ -29,6 +29,8 @@ public class JwtTokenProvider {
     public static final String TOKEN_USE_CLAIM = "tokenUse";
     public static final String ACCESS_TOKEN_USE = "access";
     public static final String SESSION_CLAIM = "sid";
+    /** Login session behind a canvas/workspace token, so the broker can close it when that session is revoked. */
+    public static final String AUTH_SESSION_CLAIM = "authSessionId";
     private final com.endpoint.frelog.domain.user.repository.UserRepository users;
 
     public JwtTokenProvider(String secret,long expirationMs){this(secret,expirationMs,900000L,null);}
@@ -71,6 +73,20 @@ public class JwtTokenProvider {
     }
     public String getSessionId(String token){return getClaims(token).get(SESSION_CLAIM,String.class);}
 
+    /** Session id of the login access token on the current request, if any. */
+    private String currentRequestSessionId() {
+        if (!(org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
+                instanceof org.springframework.web.context.request.ServletRequestAttributes attributes)) return null;
+        String header = attributes.getRequest().getHeader("Authorization");
+        if (header == null || !header.startsWith("Bearer ")) return null;
+        String token = header.substring(7);
+        try {
+            return validateToken(token) && isUserAccessToken(token) ? getSessionId(token) : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     public boolean isOrcidToken(String token){return "orcid".equals(getClaims(token).get("authType",String.class));}
     public boolean matchesOrcidIdentity(String token,com.endpoint.frelog.domain.user.entity.User user){
         var claims=getClaims(token);return user.getOrcid()!=null&&user.getOrcidIssuer()!=null&&("irade-user:"+user.getUserId()).equals(claims.getSubject())
@@ -110,6 +126,8 @@ public class JwtTokenProvider {
         if (requestId != null && requestId.matches("[A-Za-z0-9._:-]{1,64}")) {
             builder.claim("requestId", requestId);
         }
+        String authSessionId = currentRequestSessionId();
+        if (authSessionId != null) builder.claim(AUTH_SESSION_CLAIM, authSessionId);
         return builder.signWith(key, Jwts.SIG.HS256).compact();
     }
 

@@ -112,4 +112,30 @@ class JwtTokenProviderTest {
         assertThat(jwtTokenProvider.validateCanvasPasswordGrant(child,1L,20,7L)).isTrue();
         assertThat(jwtTokenProvider.validateCanvasPasswordGrant(child,1L,10,7L)).isFalse();
     }
+
+    @Test
+    @DisplayName("캔버스 토큰은 요청한 로그인 세션을 담고, 로그인 토큰으로는 쓸 수 없다")
+    void canvasTokenCarriesRequestLoginSession() {
+        var user = new com.endpoint.frelog.domain.user.entity.User("a@agora.com", null, "tester", 1, com.endpoint.frelog.domain.user.entity.Role.ROLE_USER);
+        user.setUserId(1L);
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer " + jwtTokenProvider.createUserAccessToken(user, "127.0.0.1", null, "session-1"));
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                new org.springframework.web.context.request.ServletRequestAttributes(request));
+        try {
+            String canvas = jwtTokenProvider.createCanvasAccessToken("tester", 1, 5, "127.0.0.1", "hash", 0L);
+            assertThat(canvasClaims(canvas).get(JwtTokenProvider.AUTH_SESSION_CLAIM, String.class)).isEqualTo("session-1");
+            assertThat(jwtTokenProvider.isUserAccessToken(canvas)).isFalse();
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+        }
+        // Bots and background work have no login session to bind.
+        String detached = jwtTokenProvider.createCanvasAccessToken("tester", 1, 5, "127.0.0.1", "hash", 0L);
+        assertThat(canvasClaims(detached).get(JwtTokenProvider.AUTH_SESSION_CLAIM, String.class)).isNull();
+    }
+
+    private io.jsonwebtoken.Claims canvasClaims(String token) {
+        var key = new javax.crypto.spec.SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+        return io.jsonwebtoken.Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();
+    }
 }
