@@ -24,7 +24,8 @@ def emit(event):
 async def main(args):
     if dump := os.getenv("FAKE_CODEX_ENV_DUMP"):
         with open(dump, "w") as handle:
-            json.dump({"env": dict(os.environ), "args": args, "stdin": sys.stdin.read()}, handle)
+            images = [open(arg.split("=", 1)[1], "rb").read().hex() for arg in args if arg.startswith("--image=")]
+            json.dump({"env": dict(os.environ), "args": args, "stdin": sys.stdin.read(), "images": images}, handle)
     mode = os.getenv("FAKE_CODEX_MODE", "ok")
     emit({"type": "thread.started"})
     emit({"type": "turn.started"})

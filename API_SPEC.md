@@ -449,6 +449,8 @@ requests in the frontend now remain only in canvas repository/version control.
 
 모델 API가 429를 반환하면 자동 재시도하지 않고 `AGENT_PROVIDER_BUSY`와 “요청이 너무 많습니다. 잠시 후 다시 시도해주세요.”를 즉시 반환한다.
 
+`run`은 선택 필드 `images`로 이미지를 최대 4개 함께 보낼 수 있다. 각 항목은 `{name, media_type, data}`이며 `media_type`은 `image/jpeg|image/png|image/webp`, `data`는 base64(항목당 600,000자 이하, 합계 700,000자 이하)다. 형식이 맞지 않으면 브로커가 `RUNTIME_REQUEST_INVALID`, C++가 `AGENT_IMAGE_INVALID`로 거부한다. 이미지는 해당 턴의 모델 입력으로만 전달하고 대화 세션에는 저장하지 않는다. 캔버스 화면은 연결된 이미지 객체와 입력 객체의 이미지 첨부를 긴 변 1280px 이하 JPEG로 다시 인코딩해 보낸다.
+
 에이전트 요청의 `options`는 `reasoning_effort: low|high|max`, `max_tokens: 512..32768`, `max_steps: 1..12`, `temperature: 0..2`, `top_p: 0.05..1`을 선택적으로 받는다. 알 수 없는 옵션과 범위 밖 값은 거부한다. 인증·캔버스·그룹 권한은 옵션으로 변경할 수 없다. 성공 결과와 오류 결과, `operation: status`에 `telemetry`를 포함한다. `telemetry.limits`는 `second/minute/day`별 `{limit, remaining}`, `limits_observed_at`는 헤더 수신 Unix 초, `retry_at`는 제공된 재시도 시각이다. 관측 전에는 `telemetry`가 빈 객체일 수 있다. 상태 조회는 모델 API를 호출하지 않는다.
 
 에이전트 작업(`run`)은 캔버스당 동시 1건이며 초과 시 `AGENT_REQUEST_BUSY`를 반환한다. 모델을 호출하지 않는 상태/한도 조회(`status`)는 별도 슬롯(동시 4건)으로 처리하며 작업을 막지 않는다. 조회 슬롯 초과는 `AGENT_STATUS_BUSY`다. 두 오류는 외부 모델 서비스의 HTTP 429인 `AGENT_PROVIDER_BUSY`와 구별한다.

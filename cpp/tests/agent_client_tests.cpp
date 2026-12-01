@@ -37,6 +37,23 @@ void bridgeRoundTrip(){
  for(const auto& invalid:Json::array({Json{{"max_steps",1.5}},Json{{"api_key","forged"}},Json{{"reasoning_effort","medium"}},Json{{"top_p",false}}})){
   bool rejected=false;try{agora::agent::options(invalid);}catch(const std::invalid_argument&){rejected=true;}AGORA_CHECK(rejected);
  }
+ const Json image{{"name","chart.jpg"},{"media_type","image/jpeg"},{"data","QUJDRA=="}};
+ AGORA_CHECK(agora::agent::images(Json::object(),"run").empty());
+ AGORA_CHECK(agora::agent::images(Json{{"images",Json::array({image,image})}},"run").size()==2);
+ for(const auto& invalid:Json::array({
+   Json{{"images",Json::array({image,image,image,image,image})}},
+   Json{{"images","QUJD"}},
+   Json{{"images",Json::array({Json{{"name","a"},{"media_type","image/svg+xml"},{"data","QUJD"}}})}},
+   Json{{"images",Json::array({Json{{"name","a"},{"media_type","image/png"},{"data","QU=D"}}})}},
+   Json{{"images",Json::array({Json{{"name","a"},{"media_type","image/png"},{"data","QUJ"}}})}},
+   Json{{"images",Json::array({Json{{"name",""},{"media_type","image/png"},{"data","QUJD"}}})}},
+   Json{{"images",Json::array({Json{{"name","a"},{"media_type","image/png"},{"data","QUJD"},{"url","x"}}})}},
+   Json{{"images",Json::array({Json{{"name","a"},{"media_type","image/png"},{"data",std::string(600004,'A')}}})}}})){
+  bool rejected=false;try{agora::agent::images(invalid,"run");}catch(const std::invalid_argument&){rejected=true;}AGORA_CHECK(rejected);
+ }
+ {bool rejected=false;try{agora::agent::images(Json{{"images",Json::array({image})}},"status");}catch(const std::invalid_argument&){rejected=true;}AGORA_CHECK(rejected);}
+ {Json big{{"name","a"},{"media_type","image/png"},{"data",std::string(400000,'A')}};
+  bool rejected=false;try{agora::agent::images(Json{{"images",Json::array({big,big})}},"run");}catch(const std::invalid_argument&){rejected=true;}AGORA_CHECK(rejected);}
  const auto selected=Json::array({"chosen"});
  const auto request=Json{{"confirmed_delete_id","chosen"}};
  AGORA_CHECK(agora::agent::confirmedDeleteId(Json::object(),selected,"run").empty());

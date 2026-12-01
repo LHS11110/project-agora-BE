@@ -113,3 +113,29 @@ def test_backend_switch_is_explicit(monkeypatch):
     assert daemon.codex_backend() is False
     monkeypatch.setenv("AGENT_LOCAL_BACKEND", "codex")
     assert daemon.codex_backend() is True
+
+
+@pytest.mark.asyncio
+async def test_attached_images_reach_codex_as_files(fake_codex):
+    dump = fake_codex / "env.json"
+    calls, bridge, progress = recorder()
+    jpeg = b"\xff\xd8\xff\xe0fake-jpeg"
+    await codex_turn({"message": "이 그림을 설명해줘", "options": {}, "selected_ids": [],
+                      "images": [{"name": "chart.jpg", "media_type": "image/jpeg", "data": jpeg}]},
+                     bridge, progress, timeout=60)
+    seen = json.loads(dump.read_text())
+    assert seen["images"] == [jpeg.hex()]
+    assert seen["args"][-1] == "-" and sum(arg.startswith("--image=") for arg in seen["args"]) == 1
+    assert "이미지 1개" in seen["stdin"] and '"chart.jpg"' in seen["stdin"]
+
+
+def test_daemon_decodes_only_bounded_real_images():
+    import base64
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 16
+    good = {"name": "a.png", "media_type": "image/png", "data": base64.b64encode(png).decode()}
+    assert daemon.turn_images(None) == []
+    assert daemon.turn_images([good]) == [{"name": "a.png", "media_type": "image/png", "data": png}]
+    for invalid in ([good] * 5, "x", [{**good, "media_type": "image/svg+xml"}], [{**good, "data": "not base64!"}],
+                    [{**good, "media_type": "image/jpeg"}], [{**good, "extra": 1}], [{**good, "name": ""}]):
+        with pytest.raises(ValueError):
+            daemon.turn_images(invalid)

@@ -437,3 +437,17 @@ async def test_status_rejects_personal_credentials_without_persisting_key(tmp_pa
         assert 'personal-fixture-no-secret' not in json.dumps(value)
         writer.close();await writer.wait_closed()
         assert not (tmp_path/'quota.json').exists()
+
+
+@pytest.mark.asyncio
+async def test_local_model_receives_attached_images_with_the_request():
+    create = AsyncMock(return_value=completion(answer="막대 그래프입니다."))
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    jpeg = b"\xff\xd8\xff\xe0image"
+    result = await run_turn({"message": "이 그림을 설명해줘", "options": {"provider": "local"},
+                             "images": [{"name": "chart.jpg", "media_type": "image/jpeg", "data": jpeg}]},
+                            AsyncMock(), AsyncMock(), client)
+    assert result["answer"] == "막대 그래프입니다."
+    content = create.await_args.kwargs["messages"][-1]["content"]
+    assert content[0] == {"type": "text", "text": "이 그림을 설명해줘"}
+    assert content[1]["image_url"]["url"] == "data:image/jpeg;base64,/9j/4GltYWdl"

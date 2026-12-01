@@ -31,6 +31,29 @@ inline void options(const Json& value){
   if(!v.is_number()||!std::isfinite(v.get<double>())||v.get<double>()<low||v.get<double>()>high||((name=="max_tokens"||name=="max_steps")&&!v.is_number_integer()))throw std::invalid_argument("AGENT_OPTIONS_INVALID");
  }
 }
+// Images attached to a run: at most four base64 JPEG/PNG/WebP files, about 700 KB in all.
+inline Json images(const Json& event,const std::string& operation){
+ const auto value=event.value("images",Json::array());
+ if(!value.is_array()||value.size()>4||(operation!="run"&&!value.empty()))throw std::invalid_argument("AGENT_ARGUMENTS_INVALID");
+ std::size_t total=0;
+ for(const auto& image:value){
+  if(!image.is_object()||image.size()!=3)throw std::invalid_argument("AGENT_IMAGE_INVALID");
+  const auto name=image.find("name"),type=image.find("media_type"),data=image.find("data");
+  if(name==image.end()||type==image.end()||data==image.end()||!name->is_string()||!type->is_string()||!data->is_string())
+   throw std::invalid_argument("AGENT_IMAGE_INVALID");
+  const auto& n=name->get_ref<const std::string&>();const auto& t=type->get_ref<const std::string&>();const auto& d=data->get_ref<const std::string&>();
+  if(n.empty()||n.size()>480||(t!="image/jpeg"&&t!="image/png"&&t!="image/webp")||d.empty()||d.size()>600000||d.size()%4)
+   throw std::invalid_argument("AGENT_IMAGE_INVALID");
+  const std::size_t padding=d.back()!='='?0:d[d.size()-2]!='='?1:2;
+  for(std::size_t i=0;i<d.size()-padding;++i){
+   const unsigned char c=d[i];
+   if(!std::isalnum(c)&&c!='+'&&c!='/')throw std::invalid_argument("AGENT_IMAGE_INVALID");
+  }
+  total+=d.size();
+ }
+ if(total>700000)throw std::invalid_argument("AGENT_IMAGE_INVALID");
+ return value;
+}
 inline std::string randomId(){unsigned char bytes[16];if(RAND_bytes(bytes,sizeof(bytes))!=1)throw std::runtime_error("AGENT_UNAVAILABLE");const char* hex="0123456789abcdef";std::string id="agent-";for(auto b:bytes){id+=hex[b>>4];id+=hex[b&15];}return id;}
 inline std::string confirmedDeleteId(const Json& event,const Json& selected,const std::string& operation){
  const auto target=event.value("confirmed_delete_id",std::string());

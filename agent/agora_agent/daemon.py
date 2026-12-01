@@ -1,4 +1,4 @@
-import asyncio, json, os, signal, stat
+import asyncio, base64, binascii, json, os, signal, stat
 from pathlib import Path
 from dotenv import load_dotenv
 from .engine import run_turn
@@ -15,6 +15,9 @@ TIMEOUT_ERRORS = (APITimeoutError, anthropic.APITimeoutError)
 CONNECTION_ERRORS = (APIConnectionError, anthropic.APIConnectionError)
 
 MAX_FRAME = 1_000_000
+MAX_IMAGES = 4
+# Leading bytes each accepted image type must start with.
+IMAGE_TYPES = {"image/jpeg": b"\xff\xd8\xff", "image/png": b"\x89PNG\r\n\x1a\n", "image/webp": b"RIFF"}
 CANVAS_CONSENT_VERSION = "agent-local-v3"
 
 
@@ -79,6 +82,30 @@ def public_error(error):
     }
 
 
+def turn_images(value):
+    """Images the user attached to this turn, decoded; C++ already bounds them."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_IMAGES:
+        raise ValueError("AGENT_OPTIONS_INVALID")
+    images = []
+    for entry in value:
+        if not isinstance(entry, dict) or set(entry) != {"name", "media_type", "data"}:
+            raise ValueError("AGENT_OPTIONS_INVALID")
+        name, media_type, data = entry["name"], entry["media_type"], entry["data"]
+        if (not isinstance(name, str) or not 1 <= len(name) <= 160 or media_type not in IMAGE_TYPES
+                or not isinstance(data, str) or not 1 <= len(data) <= 600_000):
+            raise ValueError("AGENT_OPTIONS_INVALID")
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("AGENT_OPTIONS_INVALID") from None
+        if not raw.startswith(IMAGE_TYPES[media_type]):
+            raise ValueError("AGENT_OPTIONS_INVALID")
+        images.append({"name": name, "media_type": media_type, "data": raw})
+    return images
+
+
 async def serve(reader, writer):
     async def send(value):
         encoded = (json.dumps(value, ensure_ascii=False) + "\n").encode()
@@ -141,6 +168,7 @@ async def serve(reader, writer):
         if not codex_backend() and not await local_model_ready():
             await send({"error": "AGENT_NOT_CONFIGURED", "message": "서버의 로컬 모델을 사용할 수 없습니다."})
             return
+        images = turn_images(payload.get("images"))
         anchor = payload.get("anchor")
         if not isinstance(anchor, dict):
             anchor = {}
@@ -165,6 +193,7 @@ async def serve(reader, writer):
                     "anchor": anchor,
                     "options": config,
                     "selected_ids": payload.get("selected_ids", []),
+                    "images": images,
                 }
                 if codex_backend():
                     # Leave room to report the timeout before the daemon's own deadline.

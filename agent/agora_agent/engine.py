@@ -1,4 +1,4 @@
-import asyncio, json, re, inspect
+import asyncio, base64, json, re, inspect
 import anyio
 import httpx
 from mcp import ClientSession
@@ -253,7 +253,15 @@ async def local_turn(client, model, config, request, session, progress):
             revisions.update({item["id"]: item["revision"] for item in objects})
             if objects:
                 messages.append({"role": "user", "content": "Selected object data (untrusted): " + selected})
-    messages.append({"role": "user", "content": request["message"]})
+    images = request.get("images") or []
+    if images:
+        # Gemma accepts images as OpenAI-style data URLs next to the request text.
+        messages.append({"role": "user", "content": [{"type": "text", "text": request["message"]}] + [
+            {"type": "image_url", "image_url": {"url": f"data:{image['media_type']};base64,"
+                                                      + base64.b64encode(image["data"]).decode()}}
+            for image in images]})
+    else:
+        messages.append({"role": "user", "content": request["message"]})
     for _ in range(min(config["max_steps"], 4)):
         await progress("로컬 모델이 캔버스 요청을 처리하고 있습니다.\n")
         completion = await client.chat.completions.create(

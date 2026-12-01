@@ -379,6 +379,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
         for(const auto& key:selected)
             if(!key.is_string()||!validQueryItemId(key.get_ref<const std::string&>()))
                 throw std::invalid_argument("ITEM_ID_INVALID");
+        const auto images=agora::agent::images(event,operation);
         const auto delete_id=agora::agent::confirmedDeleteId(event,selected,operation);
         const auto edit_id=agora::agent::confirmedEditId(event,selected,operation);
         Json confirmed;
@@ -389,6 +390,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             turn=event.value("turn_id",route["request_id"].get<std::string>());if(!validQueryItemId(turn))throw std::invalid_argument("AGENT_SESSION_INVALID");
             Json turnInput{{"message",message},{"options",agent_options},{"consent_version",consent_version},{"selected_ids",selected},{"confirmed_delete_id",delete_id}};
             if(!edit_id.empty())turnInput["confirmed_edit_id"]=edit_id;
+            if(!images.empty())turnInput["images"]=images;
             const auto serialized=turnInput.dump();
             unsigned char hash[SHA256_DIGEST_LENGTH];SHA256(reinterpret_cast<const unsigned char*>(serialized.data()),serialized.size(),hash);const char* hex="0123456789abcdef";std::string digest;for(auto byte:hash){digest+=hex[byte>>4];digest+=hex[byte&15];}
             Json userMessage{{"id",turn},{"turn_id",turn},{"role","user"},{"content",message},{"status","running"},{"created_at",clock()},{"user_id",user},{"nickname",identity.value("nickname",std::string())},{"options",agent_options}};
@@ -408,6 +410,8 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
                 confirmed={{"id",delete_id},{"revision",item->value("__broker_revision",0LL)}};
         }
         Json payload{{"options",agent_options},{"operation",operation},{"message",message},{"consent_version",consent_version},{"anchor",event.value("anchor",Json{{"x",.15},{"y",.15}})},{"selected_ids",selected}};
+        // Images go to the agent for this turn only; the session keeps the text message.
+        if(!images.empty())payload["images"]=images;
         lock.unlock();if(operation=="run")sessionNotice(begun.value("revision",0LL));
         auto onTool=[&](const std::string& tool,const Json& args){
             const bool deleting=tool=="delete_objects";
