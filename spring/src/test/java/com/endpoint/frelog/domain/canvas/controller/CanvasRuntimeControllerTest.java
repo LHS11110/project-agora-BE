@@ -209,7 +209,6 @@ class CanvasRuntimeControllerTest {
     }
 
     @Test void managementTerminalAndAccountEndpointsDeriveAdminStrictlyFromDocument() {
-    @Test void managementTerminalNeedsOnlyCanvasExecutePermission() {
         var doc=new CanvasDocument("Roles",12,1L,null,"default");
         doc.setPeople(java.util.List.of(1L,7L));
         doc.setInnerGroup(Map.of("admin-group",java.util.List.of(1L),"default",java.util.List.of(7L)));
@@ -225,6 +224,12 @@ class CanvasRuntimeControllerTest {
         doc.setGroupPermissions(Map.of("default",Map.of("read",true,"write",false,"execute",false)));
         assertThrows(CustomException.class,()->controller.authorizeTerminal(12,"mgmt-terminal-vm-1",null,user));
         assertThrows(CustomException.class,()->controller.terminalAccount(12,null,user));
+    }
+    @Test void managementTerminalNeedsOnlyCanvasExecutePermission() {
+        var doc=new CanvasDocument("Roles",12,1L,null,"default");
+        doc.setPeople(java.util.List.of(1L,7L));
+        doc.setInnerGroup(Map.of("admin-group",java.util.List.of(1L),"default",java.util.List.of(7L)));
+        doc.setGroupPermissions(Map.of("default",Map.of("read",true,"write",false,"execute",true)));
         when(user.getUserId()).thenReturn(7L);when(canvases.getCanvasDocument(12,user)).thenReturn(doc);
         assertDoesNotThrow(()->controller.authorizeTerminal(12,"mgmt-terminal-vm-2",null,user));
         verify(canvases,never()).getCanvasItemDocument(any(),any(),anyString());
