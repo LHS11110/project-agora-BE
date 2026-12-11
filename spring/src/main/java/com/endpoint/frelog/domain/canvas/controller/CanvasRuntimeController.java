@@ -142,13 +142,50 @@ public class CanvasRuntimeController {
     }
 
     public record TerminalRequest(String objectId, String operation, String data, Integer cols, Integer rows, Long offset, String passwordGrant) {}
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record TerminalAccountRequest(String username, String password, String displayName, String shell, String startDir, String promptMode, String passwordGrant) {}
 
     @PostMapping("/{canvasId}/runtime/terminal")
     public ResponseEntity<Map<String,Object>> terminal(@PathVariable Integer canvasId,
             @RequestBody TerminalRequest request, @AuthenticationPrincipal CustomUserDetails user) {
-        authorizeTerminal(canvasId,request.objectId(),request.passwordGrant(),user);
+        var doc = authorizeTerminal(canvasId,request.objectId(),request.passwordGrant(),user);
+        boolean isAdmin = doc != null && CanvasGroupPermissions.admin(doc, user.getUserId());
+        String nickname = user.getNickname() != null ? user.getNickname() : "";
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(runtime.terminal(canvasId,user.getUserId(),
-                request.objectId(),request.operation(),request.data(),request.cols(),request.rows(),request.offset()));
+                request.objectId(),request.operation(),request.data(),request.cols(),request.rows(),request.offset(),
+                isAdmin,nickname,null));
+    }
+
+    @GetMapping("/{canvasId}/runtime/terminal/account")
+    public ResponseEntity<Map<String, Object>> terminalAccount(@PathVariable Integer canvasId,
+            @RequestHeader(value="X-Canvas-Password-Grant", required=false) String passwordGrant,
+            @AuthenticationPrincipal CustomUserDetails user) {
+        var doc = authorizeTerminalAccount(DocumentScope.CANVAS, canvasId, passwordGrant, user);
+        boolean isAdmin = doc != null && CanvasGroupPermissions.admin(doc, user.getUserId());
+        String nickname = user.getNickname() != null ? user.getNickname() : "";
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(runtime.terminalAccount(canvasId, user.getUserId(), isAdmin, nickname, "get", null));
+    }
+
+    @PutMapping("/{canvasId}/runtime/terminal/account")
+    public ResponseEntity<Map<String, Object>> upsertTerminalAccount(@PathVariable Integer canvasId,
+            @RequestBody TerminalAccountRequest request, @AuthenticationPrincipal CustomUserDetails user) {
+        var doc = authorizeTerminalAccount(DocumentScope.CANVAS, canvasId, request.passwordGrant(), user);
+        boolean isAdmin = doc != null && CanvasGroupPermissions.admin(doc, user.getUserId());
+        String nickname = user.getNickname() != null ? user.getNickname() : "";
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(runtime.terminalAccount(canvasId, user.getUserId(), isAdmin, nickname, "upsert", toAccountMap(request)));
+    }
+
+    public static Map<String, Object> toAccountMap(TerminalAccountRequest request) {
+        var account = new java.util.LinkedHashMap<String, Object>();
+        if (request.username() != null) account.put("username", request.username());
+        if (request.password() != null && !request.password().isEmpty()) account.put("password", request.password());
+        if (request.displayName() != null) account.put("displayName", request.displayName());
+        if (request.shell() != null) account.put("shell", request.shell());
+        if (request.startDir() != null) account.put("startDir", request.startDir());
+        if (request.promptMode() != null) account.put("promptMode", request.promptMode());
+        return account;
     }
 
     public record NotebookRequest(String objectId,String operation,String code,String passwordGrant) {}
@@ -162,18 +199,19 @@ public class CanvasRuntimeController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 
-    public void authorizeTerminal(Integer canvasId, String objectId, String passwordGrant, CustomUserDetails user) {
-        authorizeTerminal(DocumentScope.CANVAS,canvasId,objectId,passwordGrant,user);
+    public CanvasDocument authorizeTerminal(Integer canvasId, String objectId, String passwordGrant, CustomUserDetails user) {
+        return authorizeTerminal(DocumentScope.CANVAS,canvasId,objectId,passwordGrant,user);
     }
 
-    public void authorizeTerminal(DocumentScope scope, Integer spaceId, String objectId, String passwordGrant, CustomUserDetails user) {
-        // The canvas's own management terminal has no canvas object behind it: whoever
-        // may execute in the canvas may open one, as with any terminal they could place.
+    public CanvasDocument authorizeTerminal(DocumentScope scope, Integer spaceId, String objectId, String passwordGrant, CustomUserDetails user) {
         if (objectId != null && objectId.matches("mgmt-terminal-[a-zA-Z0-9_-]{1,100}")) {
-            authorize(scope,spaceId,passwordGrant,user,"execute",null);
-            return;
+            return authorize(scope, spaceId, passwordGrant, user, "execute", null);
         }
-        authorizeRuntimeObject(scope,spaceId,objectId,passwordGrant,user,"terminal");
+        return authorizeRuntimeObject(scope,spaceId,objectId,passwordGrant,user,"terminal");
+    }
+
+    public CanvasDocument authorizeTerminalAccount(DocumentScope scope, Integer spaceId, String passwordGrant, CustomUserDetails user) {
+        return authorize(scope, spaceId, passwordGrant, user, "execute", null);
     }
 
     private CanvasDocument authorizeRuntimeObject(Integer canvasId, String objectId, String passwordGrant, CustomUserDetails user,String role) {

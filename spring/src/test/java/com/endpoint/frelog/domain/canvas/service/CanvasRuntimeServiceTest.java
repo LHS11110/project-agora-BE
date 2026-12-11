@@ -79,5 +79,8 @@ class CanvasRuntimeServiceTest {
         assertThrows(CustomException.class,()->service.terminal(1,7L,"term","exec","",80,24,0L));
         assertThrows(CustomException.class,()->service.terminal(1,7L,"term","input","한".repeat(3000),80,24,0L));
         assertThrows(CustomException.class,()->service.terminal(1,7L,"term","resize","",0,24,0L));
+        assertThrows(CustomException.class,()->service.terminalAccount(1,0L,false,"u","get",null));
+        assertThrows(CustomException.class,()->service.terminalAccount(1,7L,false,"u","delete",null));
+        assertThrows(CustomException.class,()->service.terminalAccount(1,7L,false,"u","upsert",null));
     }
 }

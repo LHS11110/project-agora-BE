@@ -109,20 +109,75 @@ public class CanvasRuntimeService {
 
     public Map<String, Object> terminal(Integer canvasId, Long owner, String terminal, String operation,
             String data, Integer cols, Integer rows, Long offset) {
+        return terminal(canvasId, owner, terminal, operation, data, cols, rows, offset, false, "", null);
+    }
+
+    public Map<String, Object> terminal(Integer canvasId, Long owner, String terminal, String operation,
+            String data, Integer cols, Integer rows, Long offset, boolean isAdmin, String nickname,
+            Map<String, Object> account) {
         if (terminal == null || !terminal.matches("[a-zA-Z0-9_-]{1,128}") || operation == null ||
                 !Set.of("open","poll","input","resize","close").contains(operation) || data == null ||
                 data.getBytes(StandardCharsets.UTF_8).length > 8192 || cols == null || cols < 2 || cols > 300 ||
                 rows == null || rows < 2 || rows > 150 || offset == null || offset < 0) {
             throw new CustomException(ErrorCode.INVALID_INPUT_VALUE,"터미널 요청과 크기를 확인하세요.");
         }
-        return exchange(Map.of("canvasId",canvasId,"action","terminal","owner",owner,"terminal",terminal,
-                "operation",operation,"data",data,"cols",cols,"rows",rows,"offset",offset));
+        var payload = new java.util.HashMap<String, Object>();
+        payload.put("canvasId", canvasId);
+        payload.put("action", "terminal");
+        payload.put("owner", owner);
+        payload.put("terminal", terminal);
+        payload.put("operation", operation);
+        payload.put("data", data);
+        payload.put("cols", cols);
+        payload.put("rows", rows);
+        payload.put("offset", offset);
+        payload.put("isAdmin", isAdmin);
+        payload.put("nickname", nickname == null ? "" : nickname);
+        if (account != null) payload.put("account", account);
+        return exchange(payload);
     }
 
     public TerminalBridge attachTerminal(Integer canvasId, Long owner, String terminal, int cols, int rows, long offset,
             java.util.function.Consumer<Map<String,Object>> receive, Runnable disconnected) throws IOException {
-        return new TerminalBridge(Map.of("canvasId",canvasId,"action","terminal_attach","owner",owner,"terminal",terminal,
-                "operation","open","data","","cols",cols,"rows",rows,"offset",offset),receive,disconnected);
+        return attachTerminal(canvasId, owner, terminal, cols, rows, offset, false, "", null, receive, disconnected);
+    }
+
+    public TerminalBridge attachTerminal(Integer canvasId, Long owner, String terminal, int cols, int rows, long offset,
+            boolean isAdmin, String nickname, Map<String, Object> account,
+            java.util.function.Consumer<Map<String,Object>> receive, Runnable disconnected) throws IOException {
+        var initial = new java.util.HashMap<String, Object>();
+        initial.put("canvasId", canvasId);
+        initial.put("action", "terminal_attach");
+        initial.put("owner", owner);
+        initial.put("terminal", terminal);
+        initial.put("operation", "open");
+        initial.put("data", "");
+        initial.put("cols", cols);
+        initial.put("rows", rows);
+        initial.put("offset", offset);
+        initial.put("isAdmin", isAdmin);
+        initial.put("nickname", nickname == null ? "" : nickname);
+        if (account != null) initial.put("account", account);
+        return new TerminalBridge(initial, receive, disconnected);
+    }
+
+    public Map<String, Object> terminalAccount(Integer canvasId, Long owner, boolean isAdmin, String nickname,
+            String operation, Map<String, Object> account) {
+        if (owner == null || owner <= 0 || !Set.of("get", "upsert").contains(operation)) {
+            throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "터미널 계정 요청이 올바르지 않습니다.");
+        }
+        if ("upsert".equals(operation) && account == null) {
+            throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "터미널 계정 설정을 입력하세요.");
+        }
+        var payload = new java.util.HashMap<String, Object>();
+        payload.put("canvasId", canvasId);
+        payload.put("action", "terminal_account");
+        payload.put("owner", owner);
+        payload.put("operation", operation);
+        payload.put("isAdmin", isAdmin);
+        payload.put("nickname", nickname == null ? "" : nickname);
+        if (account != null) payload.put("account", account);
+        return exchange(payload);
     }
 
     public final class TerminalBridge implements AutoCloseable {
@@ -142,7 +197,10 @@ public class CanvasRuntimeService {
                             byte b=input.get();
                             if(b=='\n'){
                                 Map<String,Object> frame=json.readValue(line.toByteArray(),new TypeReference<>(){});line.reset();
-                                if(frame.containsKey("error"))throw new IOException("Terminal unavailable");
+                                if(frame.containsKey("error")){
+                                    receive.accept(Map.of("type","error","retryable",false,"message",String.valueOf(frame.getOrDefault("message","터미널 연결에 실패했습니다."))));
+                                    throw new IOException("Terminal unavailable");
+                                }
                                 receive.accept(frame);
                             }else{if(line.size()>=100000)throw new IOException("Terminal frame too large");line.write(b);}
                         }

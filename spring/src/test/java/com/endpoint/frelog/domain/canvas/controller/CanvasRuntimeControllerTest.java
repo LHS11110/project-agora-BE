@@ -197,21 +197,34 @@ class CanvasRuntimeControllerTest {
         doc.setInnerGroup(Map.of("readers",java.util.List.of(7L),"other",java.util.List.of(8L)));
         doc.setGroupPermissions(Map.of("readers",Map.of("read",true,"execute",true,"write",false),"other",Map.of("read",true,"execute",true,"write",true)));
         doc.setItems(Map.of("terminal-1",Map.of("kind","shape","runtimeRole","terminal","permission",java.util.List.of("readers"))));
-        when(user.getUserId()).thenReturn(7L);when(canvases.getCanvasItemDocument(eq(12),eq(user),anyString())).thenReturn(doc);
+        when(user.getUserId()).thenReturn(7L);when(user.getNickname()).thenReturn("Reader");when(canvases.getCanvasItemDocument(eq(12),eq(user),anyString())).thenReturn(doc);
         var request=new CanvasRuntimeController.TerminalRequest("terminal-1","open","",80,24,0L,null);
-        when(runtime.terminal(12,7L,"terminal-1","open","",80,24,0L)).thenReturn(Map.of("offset",0));
+        when(runtime.terminal(12,7L,"terminal-1","open","",80,24,0L,false,"Reader",null)).thenReturn(Map.of("offset",0));
         assertEquals(0,controller.terminal(12,request,user).getBody().get("offset"));
-        verify(runtime).terminal(12,7L,"terminal-1","open","",80,24,0L);
+        verify(runtime).terminal(12,7L,"terminal-1","open","",80,24,0L,false,"Reader",null);
         clearInvocations(runtime);
         doc.setItems(Map.of("terminal-1",Map.of("kind","shape","runtimeRole","terminal","permission",java.util.List.of("other"))));
         assertThrows(CustomException.class,()->controller.terminal(12,request,user));verifyNoInteractions(runtime);
         doc.setItems(Map.of());assertThrows(CustomException.class,()->controller.terminal(12,request,user));
     }
+
+    @Test void managementTerminalAndAccountEndpointsDeriveAdminStrictlyFromDocument() {
     @Test void managementTerminalNeedsOnlyCanvasExecutePermission() {
         var doc=new CanvasDocument("Roles",12,1L,null,"default");
         doc.setPeople(java.util.List.of(1L,7L));
         doc.setInnerGroup(Map.of("admin-group",java.util.List.of(1L),"default",java.util.List.of(7L)));
         doc.setGroupPermissions(Map.of("default",Map.of("read",true,"write",false,"execute",true)));
+        when(user.getUserId()).thenReturn(7L);when(user.getNickname()).thenReturn("Member");
+        when(canvases.getCanvasDocument(12,user)).thenReturn(doc);
+        assertDoesNotThrow(() -> controller.authorizeTerminal(12,"mgmt-terminal-vm-1",null,user));
+        when(runtime.terminalAccount(12,7L,false,"Member","get",null)).thenReturn(Map.of("exists",false,"isAdmin",false));
+        assertEquals(false,controller.terminalAccount(12,null,user).getBody().get("isAdmin"));
+        var req=new CanvasRuntimeController.TerminalAccountRequest("member1","secret123","Member","/bin/bash","workspace","username",null);
+        when(runtime.terminalAccount(eq(12),eq(7L),eq(false),eq("Member"),eq("upsert"),any())).thenReturn(Map.of("exists",true,"isAdmin",false));
+        assertEquals(true,controller.upsertTerminalAccount(12,req,user).getBody().get("exists"));
+        doc.setGroupPermissions(Map.of("default",Map.of("read",true,"write",false,"execute",false)));
+        assertThrows(CustomException.class,()->controller.authorizeTerminal(12,"mgmt-terminal-vm-1",null,user));
+        assertThrows(CustomException.class,()->controller.terminalAccount(12,null,user));
         when(user.getUserId()).thenReturn(7L);when(canvases.getCanvasDocument(12,user)).thenReturn(doc);
         assertDoesNotThrow(()->controller.authorizeTerminal(12,"mgmt-terminal-vm-2",null,user));
         verify(canvases,never()).getCanvasItemDocument(any(),any(),anyString());

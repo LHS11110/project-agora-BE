@@ -1,7 +1,9 @@
 package com.endpoint.frelog.domain.canvas.terminal;
 
 import com.endpoint.frelog.domain.canvas.controller.CanvasRuntimeController;
+import com.endpoint.frelog.domain.canvas.dto.CanvasDocument;
 import com.endpoint.frelog.domain.canvas.dto.DocumentScope;
+import com.endpoint.frelog.domain.canvas.service.CanvasGroupPermissions;
 import com.endpoint.frelog.domain.canvas.service.CanvasRuntimeService;
 import com.endpoint.frelog.domain.canvas.bot.CanvasBotService;
 import com.endpoint.frelog.domain.auth.mfa.MfaService;
@@ -30,10 +32,10 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
     private final ScheduledExecutorService timer=Executors.newScheduledThreadPool(2,Thread.ofPlatform().daemon(true).name("terminal-watchdog-",0).factory());
     private final java.security.SecureRandom random=new java.security.SecureRandom();
     static final class Ticket {
-        final DocumentScope scope;final int canvas;final String object,grant,token,ip;final CustomUserDetails user;final long expires;
+        final DocumentScope scope;final int canvas;final String object,grant,token,ip,nickname;final CustomUserDetails user;final boolean isAdmin;final Map<String,Object> account;final long expires;
         // Captured from the access token while it is verified; a terminal outlives the short token lifetime.
         String sessionId,email,mfaVersion,tokenIp;Long tokenUserId;
-        Ticket(DocumentScope scope,int canvas,String object,String grant,String token,String ip,CustomUserDetails user){this.scope=scope;this.canvas=canvas;this.object=object;this.grant=grant;this.token=token;this.ip=ip;this.user=user;this.expires=System.nanoTime()+15_000_000_000L;}
+        Ticket(DocumentScope scope,int canvas,String object,String grant,String token,String ip,CustomUserDetails user,boolean isAdmin,String nickname,Map<String,Object> account){this.scope=scope;this.canvas=canvas;this.object=object;this.grant=grant;this.token=token;this.ip=ip;this.user=user;this.isAdmin=isAdmin;this.nickname=nickname==null?"":nickname;this.account=account;this.expires=System.nanoTime()+15_000_000_000L;}
     }
     static final class Connection {
         final WebSocketSession socket;final AtomicBoolean closed=new AtomicBoolean(),checking=new AtomicBoolean();
@@ -42,15 +44,20 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
     }
     public CanvasTerminalSocket(CanvasRuntimeController access,CanvasRuntimeService runtime,JwtTokenProvider tokens,CustomUserDetailsService users,MfaService mfa,CanvasBotService bots,com.endpoint.frelog.domain.auth.session.AuthSessionService authSessions){this.authSessions=authSessions;this.access=access;this.runtime=runtime;this.tokens=tokens;this.users=users;this.mfa=mfa;this.bots=bots;}
     public Map<String,Object> issue(int canvas,String object,String grant,String authorization,String ip,CustomUserDetails user){
-        return issue(DocumentScope.CANVAS,canvas,object,grant,authorization,ip,user);
+        return issue(DocumentScope.CANVAS,canvas,object,grant,authorization,ip,user,null);
     }
     public Map<String,Object> issue(DocumentScope scope,int canvas,String object,String grant,String authorization,String ip,CustomUserDetails user){
+        return issue(scope,canvas,object,grant,authorization,ip,user,null);
+    }
+    public Map<String,Object> issue(DocumentScope scope,int canvas,String object,String grant,String authorization,String ip,CustomUserDetails user,Map<String,Object> account){
         if(scope==null||object==null||!object.matches("[a-zA-Z0-9_-]{1,128}")||authorization==null||!authorization.startsWith("Bearer "))throw new IllegalArgumentException("Invalid terminal ticket request");
-        if(scope==DocumentScope.CANVAS)access.authorizeTerminal(canvas,object,grant,user);else access.authorizeTerminal(scope,canvas,object,grant,user);
+        CanvasDocument doc=scope==DocumentScope.CANVAS?access.authorizeTerminal(canvas,object,grant,user):access.authorizeTerminal(scope,canvas,object,grant,user);
+        boolean isAdmin=doc!=null&&CanvasGroupPermissions.admin(doc,user.getUserId());
+        String nickname=user.getNickname()!=null?user.getNickname():"";
         tickets.entrySet().removeIf(e->e.getValue().expires<System.nanoTime());
         if(tickets.size()>=1024)throw new IllegalStateException("Terminal ticket capacity reached");
         byte[] bytes=new byte[32];random.nextBytes(bytes);String secret=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        var ticket=new Ticket(scope,canvas,object,grant,authorization.substring(7),ip,user);
+        var ticket=new Ticket(scope,canvas,object,grant,authorization.substring(7),ip,user,isAdmin,nickname,account);
         if(!ticket.token.startsWith(CanvasBotService.PREFIX)){
             if(!tokens.validateToken(ticket.token)||!tokens.isUserAccessToken(ticket.token))throw new SecurityException("Authentication expired");
             ticket.sessionId=tokens.getSessionId(ticket.token);ticket.email=tokens.getEmailFromToken(ticket.token);ticket.mfaVersion=tokens.getMfaVersion(ticket.token);
@@ -75,7 +82,7 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
                 c.ticket=ticket;validate(c);
                 int cols=node.path("cols").asInt(80),rows=node.path("rows").asInt(24);long offset=node.path("offset").asLong(0);
                 if(cols<2||cols>300||rows<2||rows>150||offset<0)throw new IllegalArgumentException("Invalid size");
-                var bridge=runtime.attachTerminal(ticket.scope.runtimeTargetId(ticket.canvas),ticket.user.getUserId(),ticket.object,cols,rows,offset,
+                var bridge=runtime.attachTerminal(ticket.scope.runtimeTargetId(ticket.canvas),ticket.user.getUserId(),ticket.object,cols,rows,offset,ticket.isAdmin,ticket.nickname,ticket.account,
                     frame->{try{send(c,frame);if(Boolean.TRUE.equals(frame.get("closed")))close(c,CloseStatus.NORMAL);}catch(Exception error){close(c,CloseStatus.SERVER_ERROR);}},
                     ()->close(c,CloseStatus.SERVER_ERROR));
                 c.bridge=bridge;if(c.closed.get()){bridge.close();return;}
@@ -105,7 +112,8 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
             current=(CustomUserDetails)users.loadUserByUsername(t.email);
             if(!current.isEnabled()||!current.isAccountNonLocked()||!Objects.equals(current.getUserId(),t.user.getUserId())||!mfa.acceptsVersion(current.getUserId(),t.mfaVersion))throw new SecurityException("Account revoked");
         }
-        if(t.scope==DocumentScope.CANVAS)access.authorizeTerminal(t.canvas,t.object,t.grant,current);else access.authorizeTerminal(t.scope,t.canvas,t.object,t.grant,current);
+        CanvasDocument doc=t.scope==DocumentScope.CANVAS?access.authorizeTerminal(t.canvas,t.object,t.grant,current):access.authorizeTerminal(t.scope,t.canvas,t.object,t.grant,current);
+        if(doc!=null&&CanvasGroupPermissions.admin(doc,current.getUserId())!=t.isAdmin)throw new SecurityException("Terminal admin privilege changed");
     }
     private void send(Connection c,Map<String,Object> frame)throws Exception{if(!c.closed.get()&&c.socket.isOpen())c.socket.sendMessage(new TextMessage(json.writeValueAsString(frame)));}
     private void reject(Connection c){try{send(c,Map.of("type","error","retryable",false,"message","터미널 인증 또는 실행 권한이 만료되었습니다."));}catch(Exception ignored){}close(c,CloseStatus.POLICY_VIOLATION);}
