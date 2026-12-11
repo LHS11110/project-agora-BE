@@ -207,6 +207,23 @@ class CanvasRuntimeControllerTest {
         assertThrows(CustomException.class,()->controller.terminal(12,request,user));verifyNoInteractions(runtime);
         doc.setItems(Map.of());assertThrows(CustomException.class,()->controller.terminal(12,request,user));
     }
+    @Test void managementTerminalNeedsOnlyCanvasExecutePermission() {
+        var doc=new CanvasDocument("Roles",12,1L,null,"default");
+        doc.setPeople(java.util.List.of(1L,7L));
+        doc.setInnerGroup(Map.of("admin-group",java.util.List.of(1L),"default",java.util.List.of(7L)));
+        doc.setGroupPermissions(Map.of("default",Map.of("read",true,"write",false,"execute",true)));
+        when(user.getUserId()).thenReturn(7L);when(canvases.getCanvasDocument(12,user)).thenReturn(doc);
+        assertDoesNotThrow(()->controller.authorizeTerminal(12,"mgmt-terminal-vm-2",null,user));
+        verify(canvases,never()).getCanvasItemDocument(any(),any(),anyString());
+        // Any other missing object is still refused.
+        var empty=new CanvasDocument("Roles",12,1L,null,"default");empty.setItems(Map.of());
+        empty.setInnerGroup(doc.getInnerGroup());empty.setPeople(doc.getPeople());empty.setGroupPermissions(doc.getGroupPermissions());
+        when(canvases.getCanvasItemDocument(eq(12),eq(user),anyString())).thenReturn(empty);
+        assertThrows(CustomException.class,()->controller.authorizeTerminal(12,"terminal-vm-2",null,user));
+        assertThrows(CustomException.class,()->controller.authorizeTerminal(12,"mgmt-terminal-",null,user));
+        doc.setGroupPermissions(Map.of("default",Map.of("read",true,"write",false,"execute",false)));
+        assertThrows(CustomException.class,()->controller.authorizeTerminal(12,"mgmt-terminal-vm-2",null,user));
+    }
     @Test void terminalRejectsRevokedExecutionAndPasswordGrant() {
         var doc=new CanvasDocument();doc.setAdminUserId(99L);doc.setVisibility("public");doc.setCanvasPasswordHash("hash");
         doc.setInnerGroup(Map.of("default",java.util.List.of(7L)));doc.setInitGroup("default");

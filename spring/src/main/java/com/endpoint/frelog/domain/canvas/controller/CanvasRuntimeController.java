@@ -167,6 +167,12 @@ public class CanvasRuntimeController {
     }
 
     public void authorizeTerminal(DocumentScope scope, Integer spaceId, String objectId, String passwordGrant, CustomUserDetails user) {
+        // The canvas's own management terminal has no canvas object behind it: whoever
+        // may execute in the canvas may open one, as with any terminal they could place.
+        if (objectId != null && objectId.matches("mgmt-terminal-[a-zA-Z0-9_-]{1,100}")) {
+            authorize(scope,spaceId,passwordGrant,user,"execute",null);
+            return;
+        }
         authorizeRuntimeObject(scope,spaceId,objectId,passwordGrant,user,"terminal");
     }
 
