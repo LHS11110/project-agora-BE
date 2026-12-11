@@ -1,6 +1,3 @@
-#include "service/AgentClient.hpp"
-#include "service/CanvasAgentTools.hpp"
-#include "service/CanvasAgentSessions.hpp"
 #include "service/CanvasActivity.hpp"
 #include "service/CanvasQueryService.hpp"
 #include "service/CanvasQueryRules.hpp"
@@ -23,7 +20,6 @@
 
 namespace {
 using Json = nlohmann::json;
-constexpr const char* agentTermsVersion = "agent-local-v3";
 
 Json routing(const Json& input) {
     const auto route = input.value("route", Json::object());
@@ -73,14 +69,11 @@ Json CanvasQueryService::execute(const Json& input) {
     return execute(input, {});
 }
 Json CanvasQueryService::execute(const Json& input, const OutputHandler& on_output) {
-    return executeInternal(input, on_output, false);
-}
-Json CanvasQueryService::executeInternal(const Json& input, const OutputHandler& on_output, bool agent_tool) {
     Json route = Json::object();
     try {
         route = routing(input);
         if (input.value("command", "") == "connect") return join(input);
-        if (input.value("command", "") == "query") return query(input, on_output, false, agent_tool);
+        if (input.value("command", "") == "query") return query(input, on_output);
         throw std::invalid_argument("QUERY_COMMAND_INVALID");
     } catch (const std::invalid_argument& error) {
         return envelope(route, {{"type", "error"}, {"ok", false}, {"code", error.what()}});
@@ -88,7 +81,7 @@ Json CanvasQueryService::executeInternal(const Json& input, const OutputHandler&
         return envelope(route, {{"type", "error"}, {"ok", false}, {"code", "QUERY_DATA_INVALID"}});
     } catch (const std::runtime_error& error) {
         const std::string code=error.what();
-        const bool runtime_error=code.rfind("RUNTIME_",0)==0||code.rfind("AGENT_",0)==0;
+        const bool runtime_error=code.rfind("RUNTIME_",0)==0;
         return envelope(route, {{"type", "error"}, {"ok", false}, {"code", runtime_error||code=="STORAGE_UNAVAILABLE"||code=="QUERY_OUTCOME_UNKNOWN"||code=="CANVAS_NOT_READY"?code:"QUERY_UNAVAILABLE"}});
     } catch (...) {
         return envelope(route, {{"type", "error"}, {"ok", false}, {"code", "QUERY_UNAVAILABLE"}});
@@ -153,7 +146,7 @@ Json CanvasQueryService::join(const Json& input) {
         {"response", {{"type", "init_items"}, {"canvas_id", id}, {"scope", std::string(spaceScopeWire(scope))}, {"items", visible}, {"group_bits",group_bits},{"group_masks",group_masks},{"groups", groups}, {"member_groups",member_groups}, {"write_groups",write_groups}, {"execute_groups",execute_groups}, {"is_admin",admin},
                       {"participant_joined", participantJoined}, {"edit_protocol",2},{"points_protocol",1},{"sync_protocol", 2}, {"sync_user_id",user_id}, {"revision", (*sync)["revision"]}, {"client_id", client}, {"accepted_count", receipt.is_null()?0LL:receipt.value("count",0LL)}, {"canvas_name", doc.value("canvas-name", "")}, {"status", "connected"}, {"server_protocol", "Phoenix"}}}};
 }
-Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output, bool agent_creation, bool agent_tool) {
+Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output) {
     auto route = routing(input); int id = route["canvas_id"];
     const SpaceScope scope = routeScope(route);
     // Only the authenticated broker socket invokes this handler. Identity is
@@ -239,217 +232,6 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             broadcasts.push_back({{"all", true}, {"event", change}});
         }
         return envelope(route, {{"type", "workspace_files_result"}, {"ok", true}, {"result", result}}, broadcasts);
-    }
-    const auto requireAgentTerms = [&] {
-        RegistryServiceMemory registry(pool_.getDbHost(), pool_.getDbPort());
-        const auto accepted = registry.hasAgentTermsConsent(identity["user_id"].get<int>(), agentTermsVersion);
-        if (!accepted) throw std::runtime_error("AGENT_TERMS_UNAVAILABLE");
-        if (!*accepted) throw std::invalid_argument("AGENT_CONSENT_REQUIRED");
-    };
-    if(type=="agent_tool"){
-        if(!agent_tool)throw std::invalid_argument("AGENT_TOOL_DENIED");
-        if(scope!=SpaceScope::Canvas)throw std::invalid_argument("AGENT_SCOPE_DENIED");
-        requireAgentTerms();
-        const auto name=event.value("name",std::string());const auto args=event.value("arguments",Json::object());
-        if(!args.is_object()||args.dump().size()>800000)throw std::invalid_argument("AGENT_ARGUMENTS_INVALID");
-        auto readable=[&](const std::string& key){if(!validQueryItemId(key))throw std::invalid_argument("ITEM_ID_INVALID");const auto target=readItem(memory,scope,id,key);if(!target||!target->contains("kind")||target->value("kind","")=="host-tombstone"||!queryCanAccess(*target,groups,admin))throw std::invalid_argument("ITEM_ACCESS_DENIED");return *target;};
-        if(name=="get_objects"){
-            const auto ids=args.value("ids",Json::array());if(!ids.is_array()||ids.empty()||ids.size()>6)throw std::invalid_argument("AGENT_ARGUMENTS_INVALID");Json objects=Json::array(),visibility=Json::array();
-            const bool position_only=args.value("position_only",false);
-            for(const auto& key:ids){
-                const auto item=readable(key.get<std::string>());
-                visibility.push_back(agora::agent::sessionPermission(item));
-                Json source;
-                if(position_only){
-                    source={{"kind",item["kind"]}};
-                    for(const auto* axis:{"x","y"})if(item.contains(axis)&&item[axis].is_number())source[axis]=item[axis];
-                }else{
-                    source=agora::agent::publicItem(item,true);
-                    if(source.dump().size()>100000)throw std::invalid_argument("AGENT_OBJECT_TOO_LARGE");
-                }
-                objects.push_back({{"id",key},{"revision",item.value("__broker_revision",0LL)},{"item",source}});
-            }
-            auto reply=envelope(route,{{"type","agent_tool_result"},{"result",{{"objects",objects}}}});reply["agent_visibility"]=visibility;return reply;
-        }
-        if(name=="list_objects"){
-            const auto offset=args.value("offset",0),limit=args.value("limit",20);if(offset<0||offset>10000000||limit<1||limit>50)throw std::invalid_argument("AGENT_ARGUMENTS_INVALID");
-            const auto page=memory.agentItemIds(id,offset,100);if(!page)throw std::runtime_error("STORAGE_UNAVAILABLE");Json objects=Json::array(),visibility=Json::array();int examined=0;
-            for(const auto& key:page->value("ids",Json::array())){
-                ++examined;const auto item=readItem(memory,scope,id,key.get<std::string>());if(!item||!item->contains("kind")||item->value("kind","")=="host-tombstone"||!queryCanAccess(*item,groups,admin))continue;
-                const auto kind=args.value("kind",std::string()),search=args.value("query",std::string());if(!kind.empty()&&item->value("kind","")!=kind)continue;
-                bool matches=search.empty()||key.get_ref<const std::string&>().find(search)!=std::string::npos;
-                for(const auto* field:{"title","name","filename","text","label"}){
-                    const auto value=item->find(field);
-                    if(value!=item->end()&&value->is_string()&&value->get_ref<const std::string&>().find(search)!=std::string::npos){matches=true;break;}
-                }
-                if(!matches)continue;
-                visibility.push_back(agora::agent::sessionPermission(*item));objects.push_back({{"id",key},{"item",agora::agent::publicItem(*item,false)}});if(objects.size()>=static_cast<std::size_t>(limit))break;
-            }
-            const bool more=examined<100?objects.size()>=static_cast<std::size_t>(limit):page->value("more",false);
-            auto reply=envelope(route,{{"type","agent_tool_result"},{"result",{{"objects",objects},{"next_offset",more?Json(offset+examined):Json(nullptr)}}}});reply["agent_visibility"]=visibility;return reply;
-        }
-        if(write_groups.empty()&&!admin)throw std::invalid_argument("ITEM_WRITE_DENIED");
-        const auto settings=memory.loadCanvasSettings(scope,id);
-        if(!settings||!settings->is_object())throw std::runtime_error("STORAGE_UNAVAILABLE");
-        agora::agent::requireMutationScope(canvasIsPublic(*settings),name,args,event.value("confirmed_edit_id",std::string()));
-        Json operations=Json::array(),ids=Json::array(),visibility=Json::array();
-        if(name=="create_objects"){
-            const auto values=args.value("items",Json::array());if(!values.is_array()||values.empty()||values.size()>10)throw std::invalid_argument("AGENT_ARGUMENTS_INVALID");
-            for(auto item:values){agora::agent::fields(item);agora::agent::snapGeometry(item);const auto key=agora::agent::randomId();item["permission"]=member_groups;visibility.push_back(agora::agent::sessionPermission(item));operations.push_back({{"action","create"},{"id",key},{"patch",item}});ids.push_back(key);}
-        }else if(name=="patch_objects"||name=="delete_objects"){
-            if(name=="delete_objects"&&!event.value("allow_delete",false))throw std::invalid_argument("AGENT_DELETE_DISABLED");
-            const auto values=args.value(name=="patch_objects"?"changes":"objects",Json::array());if(!values.is_array()||values.empty()||values.size()>10)throw std::invalid_argument("AGENT_ARGUMENTS_INVALID");
-            for(const auto& value:values){const auto key=value.at("id").get<std::string>();const auto item=readable(key);visibility.push_back(agora::agent::sessionPermission(item));if(!queryCanAccess(item,write_groups,admin)||queryObjectLocked(item))throw std::invalid_argument("ITEM_WRITE_DENIED");
-                Json op{{"id",key},{"action",name=="patch_objects"?"patch":"delete"},{"expected_revision",value.at("revision")}};
-                if(name=="patch_objects"){auto patch=value.at("patch");agora::agent::fields(patch);agora::agent::snapGeometry(patch);if(patch.contains("kind")&&patch["kind"]!=item["kind"])throw std::invalid_argument("ITEM_KIND_INVALID");op["patch"]=patch;
-                    const auto kind=item.value("kind",std::string());const auto field=kind=="code"?"code":"text";
-                    // Match the Python SDK's version-guarded external text edits:
-                    // an old CRDT snapshot must not overwrite newly stored source.
-                    if((kind=="text"||kind=="note"||kind=="code")&&patch.contains(field))op["unset"]=Json::array({"automerge_snapshot","automerge_changes"});
-                }
-                operations.push_back(op);ids.push_back(key);
-            }
-        }else throw std::invalid_argument("AGENT_TOOL_UNKNOWN");
-        const auto client="agent-"+std::to_string(identity["user_id"].get<long long>()),key=std::to_string(identity["user_id"].get<long long>())+":"+client;
-        const auto sync=memory.brokerSyncState(scope,id,key);if(!sync)throw std::runtime_error("STORAGE_UNAVAILABLE");const auto receipt=sync->value("receipt",Json());const auto count=receipt.is_null()?1LL:receipt.value("count",0LL)+1;
-        auto nested=input;nested["event"]={{"type","canvas_ops"},{"client_id",client},{"request_count",count},{"operations",operations}};
-        lock.unlock();auto applied=query(nested, {}, name=="create_objects");
-        auto response=applied.at("response");response["type"]="agent_tool_result";response["result"]={{"object_ids",ids},{"revision",response.value("revision",0LL)}};applied["response"]=response;applied["agent_visibility"]=visibility;return applied;
-    }
-    if(type=="runtime_execute"&&event.value("action",std::string())=="agent"){
-        if(scope!=SpaceScope::Canvas||(!admin&&groups.empty()))throw std::invalid_argument("AGENT_SCOPE_DENIED");
-        const auto user=identity["user_id"].get<long long>();
-        const auto operation=event.value("operation",std::string("run"));
-        if(event.contains("api_key"))throw std::invalid_argument("AGENT_API_KEY_INVALID");
-        const auto clock=[](){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();};
-        auto sessionCall=[&](const std::string& operation,Json args){
-            args["user_id"]=user;args["nickname"]=identity.value("nickname",std::string());args["now"]=clock();args["new_id"]=agora::agent::randomId();
-            const auto reply=memory.agentSessions(id,operation,args);if(!reply)throw std::runtime_error("AGENT_SESSION_STORAGE_ERROR");
-            if(reply->contains("error"))throw std::invalid_argument((*reply)["error"].get<std::string>());return *reply;
-        };
-        const auto sessionVisible = [&](const Json& summary) {
-            // Historical sessions predate the current audience. Their owners retain access.
-            return (summary.value("terms_version",std::string())=="agent-local-v1" ||
-                    summary.value("terms_version",std::string())=="agent-local-v2" ||
-                    summary.value("terms_version",std::string())==agentTermsVersion ||
-                    summary.value("owner_id",0LL)==user) && agora::agent::sessionVisible(summary,user,groups,admin);
-        };
-        auto sessionRead=[&](const std::string& session){
-            if(!validQueryItemId(session))throw std::invalid_argument("AGENT_SESSION_INVALID");
-            auto result=sessionCall("meta",{{"session_id",session}}).at("session");
-            if(!sessionVisible(result))throw std::invalid_argument("AGENT_SESSION_ACCESS_DENIED");return result;
-        };
-        auto sessionNotice=[&](long long revision){if(on_output)on_output(Json{{"agent_event","commits"},{"broadcasts",Json::array({{{"all",true},{"event",{{"type","agent_sessions_changed"},{"session_revision",revision}}}}})}}.dump());};
-        if(operation=="sessions"){
-            const auto offset=event.value("offset",0),limit=event.value("limit",30);if(offset<0||offset>10000000||limit<1||limit>50)throw std::invalid_argument("AGENT_SESSION_INVALID");
-            auto page=sessionCall("list",{{"offset",offset},{"limit",limit}});Json sessions=Json::array();
-            for(const auto& summary:page["sessions"])if(sessionVisible(summary))sessions.push_back(agora::agent::publicSession(summary,user,admin));
-            Json result{{"sessions",sessions},{"draft",agora::agent::publicSession(page["draft"],user,admin)},{"next_offset",page["next_offset"]},{"revision",page["revision"]},{"user_id",user}};
-            return envelope(route,{{"type","runtime_result"},{"ok",true},{"result",result}});
-        }
-        if(operation=="session_delete"){
-            const auto session=event.value("session_id",std::string());const auto summary=sessionRead(session);
-            if(!admin&&summary.value("owner_id",0LL)!=user)throw std::invalid_argument("AGENT_SESSION_DELETE_DENIED");
-            const auto result=sessionCall("delete",{{"session_id",session},{"admin",admin}});sessionNotice(result.value("revision",0LL));
-            return envelope(route,{{"type","runtime_result"},{"ok",true},{"result",result}});
-        }
-        if(operation=="session_get"){
-            const auto session=event.value("session_id",std::string());sessionRead(session);
-            const auto limit=event.value("limit",50);if(limit<1||limit>100)throw std::invalid_argument("AGENT_SESSION_INVALID");Json args{{"session_id",session},{"limit",limit}};
-            if(event.contains("before")){if(!event["before"].is_number_integer()||event["before"].get<long long>()<0)throw std::invalid_argument("AGENT_SESSION_INVALID");args["before"]=event["before"];}
-            auto result=sessionCall("get",args);if(!sessionVisible(result["session"]))throw std::invalid_argument("AGENT_SESSION_ACCESS_DENIED");
-            result["session"]=agora::agent::publicSession(result["session"],user,admin);if(result["messages"].empty())result["messages"]=Json::array();
-            return envelope(route,{{"type","runtime_result"},{"ok",true},{"result",result}});
-        }
-        if(operation!="run"&&operation!="status")throw std::invalid_argument("AGENT_REQUEST_INVALID");
-        const auto message=event.value("message",std::string());
-        if(operation=="run"&&(message.empty()||message.size()>24000))throw std::invalid_argument("AGENT_REQUEST_INVALID");
-        const auto consent_version=event.value("consent_version",std::string());
-        if(operation=="run"){
-            if(consent_version!=agentTermsVersion)throw std::invalid_argument("AGENT_CONSENT_REQUIRED");
-            requireAgentTerms();
-        }
-        const auto agent_options=event.value("options",Json::object());agora::agent::options(agent_options);
-        const auto provider=agent_options.value("provider",std::string("local"));
-        const auto model=agent_options.value("model",std::string());
-        if(provider!="local"||(!model.empty()&&model!="qwen2.5:1.5b"&&model!="gemma4:12b"))
-            throw std::invalid_argument("AGENT_OPTIONS_INVALID");
-        const auto selected=event.value("selected_ids",Json::array());
-        if(!selected.is_array()||selected.size()>10)throw std::invalid_argument("AGENT_ARGUMENTS_INVALID");
-        for(const auto& key:selected)
-            if(!key.is_string()||!validQueryItemId(key.get_ref<const std::string&>()))
-                throw std::invalid_argument("ITEM_ID_INVALID");
-        const auto images=agora::agent::images(event,operation);
-        const auto delete_id=agora::agent::confirmedDeleteId(event,selected,operation);
-        const auto edit_id=agora::agent::confirmedEditId(event,selected,operation);
-        Json confirmed;
-        std::string session,turn;Json begun;
-        if(operation=="run"){
-            session=event.value("session_id",std::string());if(session.empty())session=sessionCall("ensure",Json::object())["draft"]["id"].get<std::string>();
-            const auto summary=sessionRead(session);if(summary.value("owner_id",0LL)!=user)throw std::invalid_argument("AGENT_SESSION_READ_ONLY");
-            turn=event.value("turn_id",route["request_id"].get<std::string>());if(!validQueryItemId(turn))throw std::invalid_argument("AGENT_SESSION_INVALID");
-            Json turnInput{{"message",message},{"options",agent_options},{"consent_version",consent_version},{"selected_ids",selected},{"confirmed_delete_id",delete_id}};
-            if(!edit_id.empty())turnInput["confirmed_edit_id"]=edit_id;
-            if(!images.empty())turnInput["images"]=images;
-            const auto serialized=turnInput.dump();
-            unsigned char hash[SHA256_DIGEST_LENGTH];SHA256(reinterpret_cast<const unsigned char*>(serialized.data()),serialized.size(),hash);const char* hex="0123456789abcdef";std::string digest;for(auto byte:hash){digest+=hex[byte>>4];digest+=hex[byte&15];}
-            Json userMessage{{"id",turn},{"turn_id",turn},{"role","user"},{"content",message},{"status","running"},{"created_at",clock()},{"user_id",user},{"nickname",identity.value("nickname",std::string())},{"options",agent_options}};
-            begun=sessionCall("begin",{{"session_id",session},{"turn_id",turn},{"digest",digest},{"message",userMessage},{"title",agora::agent::sessionTitle(message)},{"visibility",Json::array()},{"terms_version",consent_version}});
-            if(begun.value("duplicate",false)){
-                const auto replay=begun["replay"];Json result{{"answer",replay.value("content",std::string())},{"session_id",session},{"next_draft_id",begun["draft"]["id"]},{"duplicate",true}};
-                if(replay.value("kind",std::string())=="error"){result["error"]=replay.value("code",std::string("AGENT_FAILED"));result["message"]=replay.value("content",std::string());}
-                return envelope(route,{{"type","runtime_result"},{"ok",!result.contains("error")},{"code",result.value("error",std::string())},{"message",result.value("message",std::string())},{"result",result}});
-            }
-        }
-        if(!delete_id.empty()){
-            const auto item=readItem(memory,scope,id,delete_id);
-            if(!item||!item->contains("kind")||item->value("kind","")=="host-tombstone"||
-               !queryCanAccess(*item,groups,admin)||!queryCanAccess(*item,write_groups,admin)||queryObjectLocked(*item))
-                confirmed={{"id",delete_id},{"unavailable",true}};
-            else
-                confirmed={{"id",delete_id},{"revision",item->value("__broker_revision",0LL)}};
-        }
-        Json payload{{"options",agent_options},{"operation",operation},{"message",message},{"consent_version",consent_version},{"anchor",event.value("anchor",Json{{"x",.15},{"y",.15}})},{"selected_ids",selected}};
-        // Images go to the agent for this turn only; the session keeps the text message.
-        if(!images.empty())payload["images"]=images;
-        lock.unlock();if(operation=="run")sessionNotice(begun.value("revision",0LL));
-        auto onTool=[&](const std::string& tool,const Json& args){
-            const bool deleting=tool=="delete_objects";
-            const bool normal=tool=="list_objects"||tool=="get_objects"||tool=="create_objects"||tool=="patch_objects";
-            if(deleting ? !agora::agent::matchesConfirmedDelete(confirmed,args) : !normal||!confirmed.is_null())
-                return Json{{"error","AGENT_TOOL_DENIED"}};
-            auto nested=input;nested["route"]["request_id"]=agora::agent::randomId();
-            nested["event"]={{"type","agent_tool"},{"name",tool},{"arguments",args},{"allow_delete",deleting},{"confirmed_edit_id",edit_id}};
-            auto reply=executeInternal(nested,{},true);const auto response=reply.value("response",Json::object());
-            if(response.value("ok",true)==false||response.value("type",std::string())=="error")return Json{{"error",response.value("code",std::string("AGENT_TOOL_REJECTED"))}};
-            if(reply.contains("broadcasts")&&on_output)on_output(Json{{"agent_event","commits"},{"broadcasts",reply["broadcasts"]}}.dump());
-            if(operation=="run"&&reply.contains("agent_visibility")){const auto updated=sessionCall("restrict",{{"session_id",session},{"visibility",reply["agent_visibility"]}});sessionNotice(updated.value("revision",0LL));}
-            return response.value("result",Json::object());
-        };
-        auto onProgress=[&](const std::string& text){if(on_output)on_output(Json{{"agent_event","progress"},{"text",text}}.dump());};
-        Json result;
-        try{
-            if(confirmed.is_null())result=agora::agent::request(payload,onTool,onProgress);
-            else if(confirmed.value("unavailable",false))result={{"error","ITEM_WRITE_DENIED"},{"message","선택한 객체를 삭제하려면 객체가 존재하고 편집 가능해야 합니다."}};
-            else{
-                const auto outcome=onTool("delete_objects",{{"objects",Json::array({confirmed})}});
-                if(outcome.contains("error")){
-                    const auto code=outcome.value("error",std::string());
-                    const auto message=code=="AGENT_PUBLIC_PUBLISH_DENIED"?"공개 캔버스에서 에이전트로 객체를 삭제할 수 없습니다.":
-                        code=="CANVAS_WRITE_CONFLICT"?"확인 후 객체가 변경되었습니다. 다시 선택하고 확인해주세요.":
-                        "선택한 객체를 삭제하지 못했습니다. 권한과 객체 상태를 확인해주세요.";
-                    result={{"error",code},{"message",message}};
-                }else result={{"answer","확인한 객체를 삭제했습니다."},{"object_ids",outcome.at("object_ids")}};
-            }
-        }
-        catch(const std::exception&){result={{"error","AGENT_UNAVAILABLE"},{"message","에이전트 연결이 종료되었습니다. 이미 반영된 변경은 유지됩니다."}};}
-        if(operation=="run"){
-            const bool failed=result.contains("error");auto content=result.value(failed?"message":"answer",std::string());if(content.size()>240000){auto n=std::size_t(240000);while(n>0&&(static_cast<unsigned char>(content[n])&0xc0)==0x80)--n;content.resize(n);content+="\n[세션 기록 길이 상한으로 일부를 생략했습니다.]";}
-            Json answer{{"id",turn+":result"},{"turn_id",turn},{"role","assistant"},{"kind",failed?"error":"answer"},{"content",content},{"status",failed?"failed":"complete"},{"created_at",clock()},{"code",result.value("error",std::string())}};
-            const auto finished=sessionCall("finish",{{"session_id",session},{"turn_id",turn},{"status",failed?"failed":"complete"},{"message",answer}});sessionNotice(finished.value("revision",0LL));
-            result["session_id"]=session;result["next_draft_id"]=begun["draft"]["id"];
-        }
-        const bool ok=!result.contains("error");return envelope(route,{{"type","runtime_result"},{"ok",ok},{"code",result.value("error",std::string())},{"message",result.value("message",std::string())},{"result",result}});
     }
 
     if (type == "runtime_execute") {
@@ -576,7 +358,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             mutation=agora::broker::prepare(operations,[&](const std::string& item)->std::optional<Json>{
                 if(loaded->contains(item))return (*loaded)[item].is_null()?std::nullopt:std::optional<Json>((*loaded)[item]);
                 return readItem(memory,scope,id,item);
-            },write_groups,admin,&groups,&execute_groups,&member_groups,agent_creation);
+            },write_groups,admin,&groups,&execute_groups,&member_groups);
         }
         // Activity counts the user's own edits only, before comment rooms are added.
         const Json activity=scope==SpaceScope::Canvas?agora::activity::delta(mutation.previous,mutation.items):Json::object();

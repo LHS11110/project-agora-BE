@@ -166,38 +166,6 @@ services:
         max-size: 20m
         max-file: "5"
 
-  agent:
-    image: agora-agent:local
-    build:
-      context: ./agent
-    container_name: agora-agent
-    init: true
-    restart: unless-stopped
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,noexec,size=32m,uid=10001,gid=10001
-    env_file:
-      - path: ./agent/.env
-        required: false
-    environment:
-      AGENT_SOCKET: /run/agora-agent/agent.sock
-    volumes:
-      - agent-socket:/run/agora-agent
-      # Codex CLI login and state for AGENT_LOCAL_BACKEND=codex; empty unless logged in.
-      - agent-codex:/var/lib/agora-agent/codex
-    networks: [agent-egress]
-    # Headroom for the Codex CLI process tree during demonstrations.
-    mem_limit: 1g
-    pids_limit: 256
-    healthcheck:
-      test: ["CMD", "python", "-c", "import socket,json;s=socket.socket(socket.AF_UNIX);s.settimeout(3);s.connect('/run/agora-agent/agent.sock');s.sendall(b'{\"operation\":\"status\"}'+bytes([10]));assert json.loads(s.recv(4096))['ready']"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
-
   cpp:
     image: agora-cpp:local
     build:
@@ -228,7 +196,6 @@ services:
       CPP_CANVAS_LRU_CAPACITY: ${CPP_CANVAS_LRU_CAPACITY:-256}
       CPP_CANVAS_LRU_ITEMS_PER_CANVAS: ${CPP_CANVAS_LRU_ITEMS_PER_CANVAS:-64}
       CPP_INTERNAL_API_TOKEN: ${CPP_INTERNAL_API_TOKEN:?Set CPP_INTERNAL_API_TOKEN in .env}
-      AGORA_AGENT_SOCKET: /run/agora-agent/agent.sock
       AGORA_RUNTIME_SOCKET: /run/agora-runtime/manager.sock
       DB_HOST: ${DOCKER_DB_HOST:-agora-mssql}
       DB_PORT: ${DOCKER_DB_PORT:-1433}
@@ -263,7 +230,6 @@ services:
       REDIS_TLS_CA_CERT: /run/certs/redis-ca.crt
       DB_FREETDS_CONF: ${DOCKER_DB_FREETDS_CONF:-/etc/freetds/freetds.conf}
     volumes:
-      - agent-socket:/run/agora-agent:ro
       - cpp-tls:/run/tls:ro
       - type: bind
         source: /run/agora-runtime
@@ -302,8 +268,6 @@ services:
         condition: service_completed_successfully
       spring:
         condition: service_healthy
-      agent:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--cacert", "/run/tls/ca.pem", "https://localhost:8000/health"]
       interval: 15s
@@ -317,9 +281,6 @@ services:
         max-file: "5"
 
 networks:
-  agent-egress:
-    name: agora-agent-egress
-    driver: bridge
   # Spring needs outbound HTTPS for the OIDC token, JWKS and userinfo endpoints.
   # No ports are published; DB/C++ stay on internal service networks.
   oauth-egress:
@@ -330,10 +291,6 @@ networks:
     name: agora-services
 
 volumes:
-  agent-socket:
-    name: agora-agent-socket
-  agent-codex:
-    name: agora-agent-codex
   spring-resources:
     name: agora-backend-spring-resources
 

@@ -27,12 +27,14 @@ import java.util.concurrent.ConcurrentHashMap;
 @RestController
 @RequestMapping("/internal/canvas/socket")
 public class CanvasSocketServiceController {
- private final CanvasService canvases;private final CanvasResourceService resources;private final CanvasMediaController media;private final CanvasPdfController pdf;private final CanvasController canvasController;private final CanvasBotService bots;private final CanvasGithubService github;private final UserProfileController profiles;private final CanvasTerminalSocket terminal;private final UserRepository users;private final com.endpoint.frelog.domain.link.LinkPreviewController links;private final ObjectMapper json;private final byte[] internalToken;
+ private final CanvasService canvases;private final CanvasResourceService resources;private final CanvasMediaController media;private final CanvasPdfController pdf;private final CanvasController canvasController;private final CanvasBotService bots;private final CanvasGithubService github;private final UserProfileController profiles;private final CanvasTerminalSocket terminal;private final UserRepository users;private final com.endpoint.frelog.domain.link.LinkPreviewController links;private final ObjectMapper json;private final byte[] internalToken;private final CanvasRuntimeService runtime;
  private final Map<String,Upload> uploads=new ConcurrentHashMap<>();
  private static final int CHUNK=96*1024;
  private static final long TTL=600_000;
  private static class Upload {DocumentScope scope;long user;int canvas;String path;Path directory;List<JsonNode> files;long[] offsets;volatile long expires=System.currentTimeMillis()+TTL;volatile Object result;}
- public CanvasSocketServiceController(CanvasService canvases,CanvasResourceService resources,CanvasMediaController media,CanvasPdfController pdf,CanvasController canvasController,CanvasBotService bots,CanvasGithubService github,UserProfileController profiles,CanvasTerminalSocket terminal,UserRepository users,ObjectMapper json,com.endpoint.frelog.domain.link.LinkPreviewController links,@Value("${CPP_INTERNAL_API_TOKEN:}") String token){this.canvases=canvases;this.resources=resources;this.media=media;this.pdf=pdf;this.canvasController=canvasController;this.bots=bots;this.github=github;this.profiles=profiles;this.terminal=terminal;this.users=users;this.json=json;this.links=links;this.internalToken=token.getBytes(StandardCharsets.UTF_8);}
+ public CanvasSocketServiceController(CanvasService canvases,CanvasResourceService resources,CanvasMediaController media,CanvasPdfController pdf,CanvasController canvasController,CanvasBotService bots,CanvasGithubService github,UserProfileController profiles,CanvasTerminalSocket terminal,UserRepository users,ObjectMapper json,com.endpoint.frelog.domain.link.LinkPreviewController links,@Value("${CPP_INTERNAL_API_TOKEN:}") String token){this(canvases,resources,media,pdf,canvasController,bots,github,profiles,terminal,users,json,links,null,token);}
+ @org.springframework.beans.factory.annotation.Autowired
+ public CanvasSocketServiceController(CanvasService canvases,CanvasResourceService resources,CanvasMediaController media,CanvasPdfController pdf,CanvasController canvasController,CanvasBotService bots,CanvasGithubService github,UserProfileController profiles,CanvasTerminalSocket terminal,UserRepository users,ObjectMapper json,com.endpoint.frelog.domain.link.LinkPreviewController links,CanvasRuntimeService runtime,@Value("${CPP_INTERNAL_API_TOKEN:}") String token){this.canvases=canvases;this.resources=resources;this.media=media;this.pdf=pdf;this.canvasController=canvasController;this.bots=bots;this.github=github;this.profiles=profiles;this.terminal=terminal;this.users=users;this.json=json;this.links=links;this.runtime=runtime;this.internalToken=token.getBytes(StandardCharsets.UTF_8);}
  private static ResponseStatusException fail(HttpStatus status,String reason){return new ResponseStatusException(status,reason);}
  @PostMapping public Object dispatch(@RequestHeader(value="X-Agora-Internal-Token",defaultValue="") String supplied,@RequestBody Map<String,Object> input)throws IOException{return exchange(supplied,json.valueToTree(input));}
  public Object exchange(String supplied,JsonNode input)throws IOException{
@@ -48,7 +50,7 @@ public class CanvasSocketServiceController {
   var document=scope==DocumentScope.CANVAS
    ?canvases.getCanvasItemDocument(id,user,"socket-service-access")
    :canvases.getItemDocument(scope,id,user,"socket-service-access");
-  String capability=path.equals("/runtime/terminal/ticket")?"execute":(operation.equals("resource")||operation.equals("api")&&(method.equals("GET")||path.startsWith("/github")||path.equals("/link-preview")||path.equals("/access")))?"read":"write";
+  String capability=(path.equals("/runtime/terminal/ticket")||path.equals("/runtime/terminal/account"))?"execute":(operation.equals("resource")||operation.equals("api")&&(method.equals("GET")||path.startsWith("/github")||path.equals("/link-preview")||path.equals("/access")))?"read":"write";
   if(!CanvasGroupPermissions.allows(document,user,capability))throw fail(HttpStatus.FORBIDDEN,"Canvas permission denied");
   if(operation.equals("upload_begin"))return begin(scope,id,uid,path,request);
   if(operation.equals("upload_chunk")||operation.equals("upload_finish")||operation.equals("upload_cancel")){
@@ -132,7 +134,18 @@ public class CanvasSocketServiceController {
     if(path.equals("/github/permissions"))return github.policy(id,json.treeToValue(body,CanvasGithubService.Policy.class),user);
     if(path.equals("/github/authorize"))return github.authorize(id,json.treeToValue(body,CanvasGithubService.Action.class),user);
    }
-   if(path.equals("/runtime/terminal/ticket"))return terminal.issue(scope,id,body.path("objectId").asText(),body.path("passwordGrant").asText(null),request.path("authorization").asText(),input.path("clientIp").asText(),user);
+   if(path.equals("/runtime/terminal/ticket")){
+    Map<String,Object> terminalAccount=body.has("account")&&body.get("account").isObject()?json.convertValue(body.get("account"),new com.fasterxml.jackson.core.type.TypeReference<>(){}):null;
+    return terminal.issue(scope,id,body.path("objectId").asText(),body.path("passwordGrant").asText(null),request.path("authorization").asText(),input.path("clientIp").asText(),user,terminalAccount);
+   }
+  }
+  if(path.equals("/runtime/terminal/account")&&(method.equals("GET")||method.equals("PUT"))){
+   if(runtime==null)throw fail(HttpStatus.SERVICE_UNAVAILABLE,"Runtime service unavailable");
+   boolean isAdmin=CanvasGroupPermissions.admin(document,user.getUserId());
+   String nickname=user.getNickname()!=null?user.getNickname():"";
+   if(method.equals("GET"))return runtime.terminalAccount(scope.runtimeTargetId(id),user.getUserId(),isAdmin,nickname,"get",null);
+   var req=json.treeToValue(body,CanvasRuntimeController.TerminalAccountRequest.class);
+   return runtime.terminalAccount(scope.runtimeTargetId(id),user.getUserId(),isAdmin,nickname,"upsert",CanvasRuntimeController.toAccountMap(req));
   }
   if(method.equals("GET")&&path.startsWith("/profiles/")){String[] parts=path.split("/");if(parts.length==4)return profiles.profile(java.net.URLDecoder.decode(parts[2],StandardCharsets.UTF_8),Integer.valueOf(parts[3]),user);}
   if(method.equals("GET")&&path.equals(""))return scope==DocumentScope.CANVAS?canvases.getCanvasSummary(id,user):canvases.getSummary(scope,id,user);

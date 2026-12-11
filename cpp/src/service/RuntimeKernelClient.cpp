@@ -13,15 +13,12 @@
 namespace {
 constexpr std::size_t MAX_REQUEST_BYTES = 800000;
 constexpr std::size_t MAX_RESPONSE_BYTES = 400000;
-constexpr std::size_t MAX_TOOL_FRAME_BYTES = 1000000;
-constexpr int MAX_RUNTIME_TOOL_CALLS = 80;
 
 nlohmann::json exchangeSocket(
     const std::string& socket_path,
     const nlohmann::json& payload,
     std::size_t max_request_bytes,
     std::size_t max_response_bytes,
-    const std::function<nlohmann::json(const std::string&, const nlohmann::json&)>& on_tool,
     const std::function<void(const std::string&)>& on_output) {
     sockaddr_un address{};
     if (socket_path.empty() || socket_path.size() >= sizeof(address.sun_path))
@@ -62,7 +59,6 @@ nlohmann::json exchangeSocket(
 
     std::string response;
     char buffer[8192];
-    int tool_calls = 0;
     while (true) {
         const auto newline = response.find('\n');
         if (newline != std::string::npos) {
@@ -78,27 +74,8 @@ nlohmann::json exchangeSocket(
             const auto ftype = frame.value("type", std::string());
             if (ftype == "output") {
                 if (on_output && frame.contains("output") && frame["output"].is_string()) {
-                    const auto& text = frame["output"].get_ref<const std::string&>();
-                    on_output(on_tool ? text.substr(0, 4000) : text);
+                    on_output(frame["output"].get_ref<const std::string&>());
                 }
-                continue;
-            }
-            if (ftype == "tool") {
-                if (!on_tool || !frame.contains("id") || !frame.contains("name") || !frame["name"].is_string())
-                    throw std::runtime_error("RUNTIME_VM_UNAVAILABLE");
-                if (++tool_calls > MAX_RUNTIME_TOOL_CALLS)
-                    throw std::runtime_error("AGENT_TOOL_LIMIT");
-                nlohmann::json tool_result;
-                try {
-                    const auto args = frame.contains("arguments") && frame["arguments"].is_object()
-                        ? frame["arguments"]
-                        : nlohmann::json::object();
-                    tool_result = on_tool(frame["name"].get<std::string>(), args);
-                } catch (const std::exception&) {
-                    tool_result = {{"error", "AGENT_TOOL_REJECTED"}, {"message", "도구 요청이 거부되었습니다."}};
-                }
-                sendFrame({{"type", "tool_result"}, {"id", frame["id"]}, {"result", tool_result}},
-                          "RUNTIME_VM_UNAVAILABLE");
                 continue;
             }
             return frame;
@@ -115,12 +92,5 @@ nlohmann::json exchangeSocket(
 
 nlohmann::json RuntimeKernelClient::request(const nlohmann::json& payload,
                                              const std::function<void(const std::string&)>& on_output) const {
-    return exchangeSocket(socket_path_, payload, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, {}, on_output);
-}
-
-nlohmann::json RuntimeKernelClient::requestWithTools(
-    const nlohmann::json& payload,
-    const std::function<nlohmann::json(const std::string&, const nlohmann::json&)>& on_tool,
-    const std::function<void(const std::string&)>& on_output) const {
-    return exchangeSocket(socket_path_, payload, MAX_TOOL_FRAME_BYTES, MAX_TOOL_FRAME_BYTES, on_tool, on_output);
+    return exchangeSocket(socket_path_, payload, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, on_output);
 }

@@ -1,5 +1,4 @@
 package com.endpoint.frelog.domain.canvas.service;
-import com.endpoint.frelog.domain.canvas.dto.CanvasDocumentJson;
 
 import com.endpoint.frelog.domain.canvas.dto.CanvasDocument;
 import com.endpoint.frelog.domain.canvas.dto.CanvasDocumentJson;
@@ -72,15 +71,6 @@ public class CanvasElasticsearchService {
         for (int offset = 0; offset < raw.length; offset += ITEMS_CHUNK_BYTES) {
             int end = Math.min(offset + ITEMS_CHUNK_BYTES, raw.length);
             chunks.add(Base64.getEncoder().encodeToString(Arrays.copyOfRange(raw, offset, end)));
-        }
-        JsonNode sessions=source.remove("agent-sessions");
-        if(sessions!=null){
-            if(!sessions.isObject())throw new IllegalArgumentException("Invalid agent sessions");
-            byte[] data=objectMapper.writeValueAsBytes(sessions);
-            ArrayNode encoded=source.putArray("agent-sessions-b64");
-            for(int offset=0;offset<data.length;offset+=ITEMS_CHUNK_BYTES){
-                encoded.add(Base64.getEncoder().encodeToString(Arrays.copyOfRange(data,offset,Math.min(offset+ITEMS_CHUNK_BYTES,data.length))));
-            }
         }
         return objectMapper.writeValueAsString(source);
     }

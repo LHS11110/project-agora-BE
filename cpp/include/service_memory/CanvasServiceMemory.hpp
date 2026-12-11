@@ -82,8 +82,6 @@ public:
         long long count, const std::string& request_id, const std::string& digest,
         const nlohmann::json& items, const nlohmann::json& expected, const nlohmann::json& activity = nlohmann::json::object(),
         const nlohmann::json& purged_rooms = nlohmann::json::array());
-    std::optional<nlohmann::json> agentSessions(int canvas_id, const std::string& action, const nlohmann::json& arguments);
-    std::optional<nlohmann::json> agentItemIds(int canvas_id,int offset,int limit);
     std::optional<nlohmann::json> brokerActivityClients(int canvas_id);
     bool patchItemField(int canvas_id, const std::string& item_id, const std::string& field,
                         const nlohmann::json& value);

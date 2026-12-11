@@ -334,50 +334,6 @@ class CanvasSession:
         body={"language":language,"code":code,"passwordGrant":self._password_grant}
         if stdin is not None:body["stdin"]=stdin
         return self.client.request("POST",f"/api/canvases/{self.canvas_id}/runtime/execute",json=body)
-    def _agent_request(self, operation, *, timeout=None, **fields):
-        reply = self._request({"type": "runtime_execute", "action": "agent", "operation": operation, **fields},
-                              timeout=timeout)
-        if reply.get("type") != "runtime_result" or not isinstance(reply.get("result"), dict):
-            raise AgoraError("Unexpected agent response", code="PROTOCOL_INVALID")
-        return reply["result"]
-
-    def agent_status(self):
-        return self._agent_request("status")
-
-    def agent_sessions(self, *, offset=0, limit=30):
-        return self._agent_request("sessions", offset=offset, limit=limit)
-
-    def agent_session(self, session_id, *, limit=50):
-        return self._agent_request("session_get", session_id=session_id, limit=limit)
-
-    def run_agent(self, message, *, selected_ids=(), edit_id=None, session_id=None, turn_id=None, timeout=260):
-        """Submit an agent turn under the current user's recorded consent."""
-        if not isinstance(message, str) or not 1 <= len(message.strip()) <= 8000:
-            raise ValueError("Expected an agent prompt of 1..8000 characters")
-        if isinstance(selected_ids, str):
-            raise ValueError("Pass selected_ids as a collection of IDs")
-        selected = list(selected_ids)
-        if len(selected) > 10 or any(not isinstance(key, str) or not key or len(key) > 128 for key in selected):
-            raise ValueError("Expected up to 10 object IDs")
-        if edit_id is not None and selected != [edit_id]:
-            raise ValueError("Edit approval must target the single selected object")
-        terms = self.client.agent_terms()
-        version = terms.get("version") if isinstance(terms, dict) and terms.get("accepted") is True else None
-        if not isinstance(version, str) or not version:
-            raise AgoraError("Review and accept the current agent terms before submitting a prompt",
-                             code="AGENT_CONSENT_REQUIRED")
-        turn = turn_id if turn_id is not None else str(uuid.uuid4())
-        fields = {"message": message.strip(), "consent_version": version, "selected_ids": selected, "turn_id": turn}
-        if session_id is not None:
-            fields["session_id"] = session_id
-        if edit_id is not None:
-            fields["confirmed_edit_id"] = edit_id
-        try:
-            return self._agent_request("run", timeout=timeout, **fields)
-        except (TimeoutError, Disconnected, ConnectionClosed, OSError) as failure:
-            error = OutcomeUnknown("Agent outcome is unknown; inspect your session history before resubmitting")
-            error.turn_id = turn
-            raise error from failure
 
     @staticmethod
     def _coordinate(value):

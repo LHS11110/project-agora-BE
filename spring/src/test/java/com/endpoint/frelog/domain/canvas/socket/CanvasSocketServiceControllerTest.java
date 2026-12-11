@@ -141,4 +141,20 @@ class CanvasSocketServiceControllerTest {
   var svgReq=json.readTree("{\"canvasId\":1,\"userId\":2,\"request\":{\"operation\":\"resource\",\"path\":\"/media/11111111-1111-4111-8111-111111111111.svg\",\"offset\":0}}");
   assertEquals(400,assertThrows(ResponseStatusException.class,()->c.exchange(TOKEN,svgReq)).getStatusCode().value());
  }
+ @Test void terminalAccountOverSocketRequiresExecuteAndDerivesAdminFromDocument()throws Exception{
+  User user=mock(User.class);when(user.getUserId()).thenReturn(2L);when(user.getNickname()).thenReturn("Member");when(user.isActive()).thenReturn(true);when(users.findById(2L)).thenReturn(Optional.of(user));
+  var doc=new CanvasDocument("Test",1,1L,null,"team");doc.setPeople(List.of(1L,2L));doc.setInnerGroup(Map.of("admin-group",List.of(1L),"team",List.of(2L)));
+  doc.setGroupPermissions(Map.of("team",Map.of("read",true,"write",false,"execute",false)));
+  when(canvases.getCanvasItemDocument(eq(1),any(),eq("socket-service-access"))).thenReturn(doc);
+  var rt=mock(CanvasRuntimeService.class);
+  var c=new CanvasSocketServiceController(canvases,resources,mock(CanvasMediaController.class),mock(CanvasPdfController.class),mock(CanvasController.class),mock(CanvasBotService.class),mock(CanvasGithubService.class),mock(UserProfileController.class),mock(CanvasTerminalSocket.class),users,json,mock(com.endpoint.frelog.domain.link.LinkPreviewController.class),rt,TOKEN);
+  var getReq=json.readTree("{\"canvasId\":1,\"userId\":2,\"request\":{\"operation\":\"api\",\"method\":\"GET\",\"path\":\"/runtime/terminal/account\"}}");
+  assertEquals(403,assertThrows(ResponseStatusException.class,()->c.exchange(TOKEN,getReq)).getStatusCode().value());
+  doc.setGroupPermissions(Map.of("team",Map.of("read",true,"write",false,"execute",true)));
+  when(rt.terminalAccount(1,2L,false,"Member","get",null)).thenReturn(Map.of("exists",false,"isAdmin",false));
+  assertEquals(false,((Map<?,?>)c.exchange(TOKEN,getReq)).get("isAdmin"));
+  var putReq=json.readTree("{\"canvasId\":1,\"userId\":2,\"request\":{\"operation\":\"api\",\"method\":\"PUT\",\"path\":\"/runtime/terminal/account\",\"body\":{\"username\":\"member1\",\"password\":\"secret12\",\"isAdmin\":true}}}");
+  when(rt.terminalAccount(eq(1),eq(2L),eq(false),eq("Member"),eq("upsert"),any())).thenReturn(Map.of("exists",true,"username","member1","isAdmin",false));
+  assertEquals("member1",((Map<?,?>)c.exchange(TOKEN,putReq)).get("username"));
+ }
 }

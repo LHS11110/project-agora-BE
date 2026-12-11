@@ -94,7 +94,7 @@ nlohmann::json storageSpaceFields(nlohmann::json document, int id, SpaceScope sc
 std::optional<nlohmann::json> restoreDocument(nlohmann::json source) {
     auto document=restoreItems(std::move(source));
     if (document) document=restoreItems(std::move(*document),"__broker_sync","broker-sync-b64");
-    if (document) document=restoreItems(std::move(*document),"agent-sessions","agent-sessions-b64");
+    if (document) { document->erase("agent-sessions"); document->erase("agent-sessions-b64"); }
     document = document ? restoreItems(std::move(*document),"mention-states","mention-states-b64") : std::nullopt;
     if (document) document = canonicalizeSpaceFields(std::move(*document));
     return document;
@@ -133,13 +133,8 @@ bool CanvasSnapshotMemory::saveCanvasDocument(int canvasId, const nlohmann::json
         safe_doc["items-b64"] = encodeItems(safe_doc["items"]);
         safe_doc.erase("items");
     }
-    // Client IDs are arbitrary keys: encode the receipt ledger to avoid an
-    // Elasticsearch mapping field per browser session and preserve retry state.
-    if(safe_doc.contains("agent-sessions")){
-        if(!safe_doc["agent-sessions"].is_object())return false;
-        safe_doc["agent-sessions-b64"]=encodeItems(safe_doc["agent-sessions"]);
-        safe_doc.erase("agent-sessions");
-    }
+    safe_doc.erase("agent-sessions");
+    safe_doc.erase("agent-sessions-b64");
     if (safe_doc.contains("__broker_sync")) {
         if (!safe_doc["__broker_sync"].is_object()) return false;
         safe_doc["broker-sync-b64"] = encodeItems(safe_doc["__broker_sync"]);

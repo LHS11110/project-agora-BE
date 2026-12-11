@@ -23,8 +23,6 @@ public final class CanvasDocumentJson {
  /** Serializes a normalized document with canvas-* or workspace-* primary keys for the target scope. */
  public static ObjectNode toStorageNode(ObjectMapper mapper, CanvasDocument doc, DocumentScope scope) {
   ObjectNode node = mapper.valueToTree(doc);
-  if(doc.agentSessionsForStorage()!=null)node.set("agent-sessions",doc.agentSessionsForStorage().deepCopy());
-  else if(doc.encodedAgentSessionsForStorage()!=null)node.set("agent-sessions-b64",doc.encodedAgentSessionsForStorage().deepCopy());
   if (scope == DocumentScope.WORKSPACE) {
    JsonNode id = node.remove("canvas-id");
    if (id != null) node.set("workspace-id", id);

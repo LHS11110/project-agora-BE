@@ -757,10 +757,3 @@ std::optional<nlohmann::json> CanvasServiceMemory::brokerActivityClients(int id)
  const auto raw=memory_->read(spaceRedisKey(SpaceScope::Canvas,id),"$[\"__broker_sync\"][\"clients\"]");if(!raw)return std::nullopt;
  try{const auto values=nlohmann::json::parse(*raw);if(values.empty())return nlohmann::json::object();return std::optional<nlohmann::json>(std::in_place, values[0]);}catch(...){return std::nullopt;}
 }
-
-std::optional<nlohmann::json> CanvasServiceMemory::agentItemIds(int id,int offset,int limit){
- const auto key=spaceRedisKey(SpaceScope::Canvas,id);
- const auto script=std::string("local keys=redis.call('JSON.OBJKEYS',KEYS[1],'$.items');local ids=keys[1] or {};local result={};local offset=tonumber(ARGV[1]);local limit=tonumber(ARGV[2]);for i=offset+1,math.min(#ids,offset+limit) do result[#result+1]=ids[i] end;return cjson.encode({ids=result,more=#ids>offset+limit})");
- const auto raw=memory_->executeAtomic(key,{"EVAL",script,"1",key,std::to_string(offset),std::to_string(limit)},{});
- if(!raw)return std::nullopt;try{return nlohmann::json::parse(*raw);}catch(...){return std::nullopt;}
-}
