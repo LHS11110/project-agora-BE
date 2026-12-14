@@ -157,4 +157,33 @@ class CanvasSocketServiceControllerTest {
   when(rt.terminalAccount(eq(1),eq(2L),eq(false),eq("Member"),eq("upsert"),any())).thenReturn(Map.of("exists",true,"username","member1","isAdmin",false));
   assertEquals("member1",((Map<?,?>)c.exchange(TOKEN,putReq)).get("username"));
  }
+ @Test void containerRequestsOverSocketNeedExecuteNotWriteAndReachTheRuntimeController()throws Exception{
+  var c=controller(false);var doc=canvases.getCanvasItemDocument(1,null,"socket-service-access");
+  var runtime=mock(CanvasRuntimeController.class);c.setRuntimeController(runtime);
+  var request=json.readTree("{\"canvasId\":1,\"userId\":2,\"request\":{\"operation\":\"api\",\"method\":\"POST\",\"path\":\"/runtime/containers\",\"body\":{\"operation\":\"start\",\"objectId\":\"box\",\"image\":{\"source\":\"registry\",\"reference\":\"python:3.12\"},\"env\":[\"A=1\"]}}}");
+  assertEquals(403,assertThrows(ResponseStatusException.class,()->c.exchange(TOKEN,request)).getStatusCode().value());verifyNoInteractions(runtime);
+  doc.setGroupPermissions(Map.of("team",Map.of("read",true,"write",false,"execute",true)));
+  when(runtime.containers(eq(1),any(),any())).thenReturn(org.springframework.http.ResponseEntity.ok(Map.of("container","box")));
+  assertEquals("box",((Map<?,?>)c.exchange(TOKEN,request)).get("container"));
+  var sent=org.mockito.ArgumentCaptor.forClass(CanvasRuntimeController.ContainerRequest.class);verify(runtime).containers(eq(1),sent.capture(),any());
+  assertEquals("start",sent.getValue().operation());assertEquals("box",sent.getValue().objectId());assertEquals(List.of("A=1"),sent.getValue().env());assertEquals("python:3.12",sent.getValue().image().get("reference"));
+ }
+
+ @Test void kubernetesUsesObjectControllerAndPreservesVersion() throws Exception {
+  var c=controller(false);
+  var doc=canvases.getCanvasItemDocument(1,null,"socket-service-access");
+  var runtime=mock(CanvasRuntimeController.class);
+  c.setRuntimeController(runtime);
+  var request=json.readTree("""
+    {"canvasId":1,"userId":2,"request":{"operation":"api","method":"POST","path":"/runtime/kubernetes",
+    "body":{"operation":"scale","objectId":"box","version":"9007199254740993","replicas":2}}}
+    """);
+  assertEquals(403,assertThrows(ResponseStatusException.class,()->c.exchange(TOKEN,request)).getStatusCode().value());
+  verifyNoInteractions(runtime);
+  doc.setGroupPermissions(Map.of("team",7));
+  when(runtime.kubernetes(eq(1),any(),any())).thenReturn(org.springframework.http.ResponseEntity.ok(Map.of("desired",2)));
+  assertEquals(2,((Map<?,?>)c.exchange(TOKEN,request)).get("desired"));
+  verify(runtime).kubernetes(eq(1),argThat(input -> input.objectId().equals("box")
+      && input.version().equals("9007199254740993") && input.replicas()==2),any());
+ }
 }

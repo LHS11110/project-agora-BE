@@ -4,6 +4,24 @@
 #include "TestSupport.hpp"
 using J=nlohmann::json;
 void bits(){
+ AGORA_CHECK(canvasPermits(7,"create")&&!canvasPermits(15,"create"));
+ AGORA_CHECK(!canvasPermits(19,"delete")&&canvasPermits(19,"write"));
+ AGORA_CHECK(canvasPermits(129,"name")&&!canvasPermits(129,"description"));
+ AGORA_CHECK(canvasPermits(1,"agent_create")&&!canvasPermits(65,"agent_create"));
+ AGORA_CHECK(canvasPolicyBits(J(UINT64_C(0x8000000000000001)))==UINT64_C(0x8000000000000001));
+ auto full=canvasPolicyInputBits("0x8000000000000001");
+ AGORA_CHECK(full&&*full==UINT64_C(0x8000000000000001));
+ J storage{{"inner-group",{{"a",{1}}}},{"group-permissions",{{"a",*full}}}};
+ storage["group-permissions"]=canvasPackedPolicies(storage);
+ auto restored=J::parse(storage.dump());
+ AGORA_CHECK(canvasPackedPolicies(restored,true)["a"]=="0x8000000000000001");
+ AGORA_CHECK(!canvasPolicyInputBits("0x8000000000000000"));
+ J delegated{{"people",{1,2}},{"visibility","public"},{"inner-group",{{"mine",{1,2}}}}};
+ checkServiceMembership(delegated,2,1);
+ delegated["inner-group"]["other"]={2};
+ bool denied=false;
+ try{checkServiceMembership(delegated,2,1);}catch(const std::invalid_argument&){denied=true;}
+ AGORA_CHECK(denied);
  J doc{{"inner-group",J::object()},{"group-permissions",J::object()}};
  for(unsigned i=0;i<64;i++){auto name="g"+std::to_string(i);doc["inner-group"][name]=J::array({1});doc["group-bits"][name]=i;doc["group-permissions"][name]=i==63?5:3;}
  const auto layout=canvasGroupBitLayout(doc);CanvasGroupBitIndex index(layout);

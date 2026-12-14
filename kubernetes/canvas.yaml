@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agora-canvas-CANVAS_ID
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agora-deploy
+  namespace: agora-canvas-CANVAS_ID
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agora-deploy
+  namespace: agora-canvas-CANVAS_ID
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agora-deploy
+  namespace: agora-canvas-CANVAS_ID
+subjects:
+  - kind: ServiceAccount
+    name: agora-deploy
+    namespace: agora-canvas-CANVAS_ID
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agora-deploy
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate
+  namespace: agora-canvas-CANVAS_ID
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: workload-budget
+  namespace: agora-canvas-CANVAS_ID
+spec:
+  hard:
+    count/deployments.apps: "16"
+    pods: "32"
+    limits.cpu: "16"
+    limits.memory: 16Gi
+    limits.ephemeral-storage: 16Gi

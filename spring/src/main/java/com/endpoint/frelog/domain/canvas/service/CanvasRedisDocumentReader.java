@@ -199,7 +199,7 @@ public class CanvasRedisDocumentReader {
             List<String> command = new ArrayList<>(List.of("JSON.GET", key));
             for (String field : METADATA_FIELDS) command.add("$[" + objectMapper.writeValueAsString(field) + "]");
             var itemPaths = new java.util.LinkedHashMap<String,String>();
-            if (itemId != null) for (String field : List.of("kind","runtimeRole","permission")) {
+            if (itemId != null) for (String field : List.of("kind","runtimeRole","permission","locked")) {
                 String path = "$[\"items\"][" + objectMapper.writeValueAsString(itemId) + "][" + objectMapper.writeValueAsString(field) + "]";
                 itemPaths.put(field,path); command.add(path);
             }

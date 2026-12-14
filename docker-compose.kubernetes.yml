@@ -1,0 +1,12 @@
+services:
+  spring:
+    environment:
+      AGORA_KUBE_API: ${AGORA_KUBE_API:?Set the Kubernetes HTTPS API origin}
+      AGORA_KUBE_REGISTRIES: ${AGORA_KUBE_REGISTRIES:-docker.io}
+    volumes:
+      - type: bind
+        source: ${AGORA_KUBE_CREDENTIALS:?Set the credentials directory}
+        target: /run/agora-kube
+        read_only: true
+        bind:
+          create_host_path: false

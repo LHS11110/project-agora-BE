@@ -111,6 +111,8 @@ Json CanvasQueryService::join(const Json& input) {
     auto raw = memory.loadCanvas(scope, id); if (!raw) throw std::runtime_error("STORAGE_UNAVAILABLE");
     auto doc = Json::parse(*raw);
     if (doc.value("settings-revision", 0LL) != revision) throw std::invalid_argument("SETTINGS_CHANGED");
+    const int serviceCreator=scope==SpaceScope::Canvas?registry.canvasServiceCreator(id,user_id):0;
+    checkServiceMembership(doc,user_id,serviceCreator);
     auto [groups, admin] = groupsForUser(doc, user_id);
     if(groups.empty()&&!admin)throw std::invalid_argument("CANVAS_READ_DENIED");
     auto write_groups=groupsForUser(doc,user_id,"write").first;
@@ -140,7 +142,8 @@ Json CanvasQueryService::join(const Json& input) {
         }
     }
     const auto receipt = sync->value("receipt", Json());
-    Json identity{{"user_id", user_id}, {"nickname", nickname}, {"tag_number", tag},
+    Json identity{{"service_creator",serviceCreator},{"create_groups",groupsForUser(doc,user_id,"create").first},
+        {"delete_groups",groupsForUser(doc,user_id,"delete").first},{"chat_groups",groupsForUser(doc,user_id,"chat").first},{"user_id", user_id}, {"nickname", nickname}, {"tag_number", tag},
         {"group_bits",group_bits},{"group_masks",group_masks},{"groups", groups}, {"member_groups",member_groups}, {"write_groups",write_groups}, {"execute_groups",execute_groups}, {"is_admin", admin}, {"settings_revision", revision}, {"canvas_id", id}, {"scope", std::string(spaceScopeWire(scope))}};
     return {{"route", route}, {"identity", identity},
         {"response", {{"type", "init_items"}, {"canvas_id", id}, {"scope", std::string(spaceScopeWire(scope))}, {"items", visible}, {"group_bits",group_bits},{"group_masks",group_masks},{"groups", groups}, {"member_groups",member_groups}, {"write_groups",write_groups}, {"execute_groups",execute_groups}, {"is_admin",admin},
@@ -175,6 +178,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
         const auto& doc = *loaded;
         const int user = identity["user_id"];
         if (!canvasIsPublic(doc) && !canvasHasMember(doc, user)) throw std::invalid_argument("CANVAS_ACCESS_UNAUTHORIZED");
+        checkServiceMembership(doc,user,identity.value("service_creator",0));
         auto [read, admin] = groupsForUser(doc, user);
         if (read.empty() && !admin) throw std::invalid_argument("CANVAS_READ_DENIED");
         const auto write = groupsForUser(doc, user, "write").first;
@@ -183,6 +187,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
         const auto bits = canvasGroupBitLayout(doc);
         CanvasAclScope acl_scope(bits, {&read, &write, &execute, &members});
         auto updated = identity;
+        for(auto key:{"create","delete","chat"})updated[std::string(key)+"_groups"]=groupsForUser(doc,user,key).first;
         updated["scope"] = std::string(spaceScopeWire(scope));
         updated["groups"] = read; updated["write_groups"] = write; updated["execute_groups"] = execute;
         updated["member_groups"] = members; updated["is_admin"] = admin; updated["group_bits"] = bits;
@@ -195,6 +200,10 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
     }
     if (canvas->getSettingsRevision() != identity.value("settings_revision", -1LL)) throw std::invalid_argument("SETTINGS_CHANGED");
     auto groups = identity["groups"].get<std::unordered_set<std::string>>(); const bool admin = identity.value("is_admin", false);
+    using GroupSet=std::unordered_set<std::string>;
+    const auto creators=identity.value("create_groups",Json::array()).get<GroupSet>();
+    const auto deleters=identity.value("delete_groups",Json::array()).get<GroupSet>();
+    const auto chatters=identity.value("chat_groups",Json::array()).get<GroupSet>();
     const auto write_groups=identity.value("write_groups",Json::array()).get<std::unordered_set<std::string>>();
     const auto execute_groups=identity.value("execute_groups",Json::array()).get<std::unordered_set<std::string>>();
     const auto member_groups=identity.value("member_groups",identity["groups"]).get<std::unordered_set<std::string>>();
@@ -358,7 +367,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             mutation=agora::broker::prepare(operations,[&](const std::string& item)->std::optional<Json>{
                 if(loaded->contains(item))return (*loaded)[item].is_null()?std::nullopt:std::optional<Json>((*loaded)[item]);
                 return readItem(memory,scope,id,item);
-            },write_groups,admin,&groups,&execute_groups,&member_groups);
+            },write_groups,admin,&groups,&execute_groups,&member_groups,&creators,&deleters);
         }
         // Activity counts the user's own edits only, before comment rooms are added.
         const Json activity=scope==SpaceScope::Canvas?agora::activity::delta(mutation.previous,mutation.items):Json::object();
@@ -519,7 +528,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
         }
         const auto text = event.value("text", ""); if (text.empty() || text.size() > 4096 || groups.empty()) throw std::invalid_argument("CHAT_INVALID_MESSAGE");
         Json permission = target ? queryCommentPermission(*target, groups, admin) : room ? (*room)["permission"] : Json(groups);
-        if(!queryCanAccess(Json{{"permission",permission}},write_groups,admin))throw std::invalid_argument("ITEM_WRITE_DENIED");
+        if(!queryCanAccess(Json{{"permission",permission}},chatters,admin))throw std::invalid_argument("ITEM_WRITE_DENIED");
         const auto sequence = room ? agora::canvas::chatRoomNextSequence(*room) : 1ULL;
         Json message{{"type", "chat"}, {"room_id", room_id}, {"text", text}, {"sender", identity["nickname"]},
             {"tag_number", identity["tag_number"]}, {"sender_user_id", identity["user_id"]}, {"sequence", sequence},
@@ -573,7 +582,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             results.push_back({{"item_id", item_id}, {"item", old}}); continue;
         }
         if (action == "delete") {
-            if (!queryCanAccess(old,write_groups,admin)) throw std::invalid_argument("ITEM_WRITE_DENIED");
+            if (!queryCanAccess(old,deleters,admin)) throw std::invalid_argument("ITEM_WRITE_DENIED");
             if (queryObjectLocked(old)) throw std::invalid_argument("ITEM_LOCKED");
             if (previous && agora::canvas::isChatRoomItem(old)) throw std::invalid_argument("CHAT_QUERY_REQUIRED");
             prepared.push_back({{"type", "item_delete"}, {"item_id", item_id}});
@@ -599,7 +608,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
                 for (const auto& field : operation.value("unset", Json::array())) { if (!field.is_string()) throw std::invalid_argument("ITEM_PATCH_INVALID"); item.erase(field.get<std::string>()); }
             }
             if(item.value("kind","")=="question"){agora::question::validateRevision(old,item);agora::question::validate(item);}
-            item = queryUpdatedItem(old, item, write_groups, admin,&member_groups);
+            item = queryUpdatedItem(old, item, previous?write_groups:creators, admin,&member_groups);
             prepared.push_back({{"type", operation_type == "item_save" ? "item_save" : "item_update"}, {"item_id", item_id}, {"item", item}});
             // Host sessions already broadcast accepted object changes through their data channels.
             if (type != "host_item_batch") broadcasts.push_back({{"event", {{"type", "item_update"}, {"item_id", item_id}, {"item", item}}}, {"permission", item["permission"]}});

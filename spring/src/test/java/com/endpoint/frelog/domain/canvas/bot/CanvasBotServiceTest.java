@@ -33,4 +33,27 @@ class CanvasBotServiceTest {
   owner.setOauthProvider(CanvasBotService.PROVIDER);assertThrows(CustomException.class,()->service.create(12,"helper",new CustomUserDetails(owner)));
  }
  @Test void invalidCredentialsAreNeverAccepted(){for(String token:List.of("", "agora_bot_9.bad", "agora_bot_9."+"a".repeat(43)))assertNull(service.authenticate(token));}
+
+ @Test void memberCanDelegateOnlyOwnReadableGroup(){
+  create();
+  var doc=new CanvasDocument();doc.setAdminUserId(2L);doc.setPeople(List.of(1L,9L));
+  doc.setInnerGroup(Map.of("mine",List.of(1L,9L),"other",List.of(2L)));
+  when(canvases.getCanvasDocument(eq(12),any())).thenReturn(doc);
+  var caller=new CustomUserDetails(owner);
+  assertThrows(CustomException.class,()->service.createAgent(12,"test","other",caller));
+  var created=service.createAgent(12,"test","mine",caller);
+  assertTrue(created.token().startsWith("agora_agent_"));
+  assertNull(service.authenticate(created.token().replace("agent","bot")));
+  var identity=service.authenticate(created.token());
+  assertTrue(service.allowed(identity,"POST","/api/canvases/12/access"));
+  assertFalse(service.allowed(identity,"POST","/api/canvases/13/access"));
+  when(users.findByOauthProviderAndOauthIdStartingWith("agora-agent","12:1:")).thenReturn(List.of(identity.user().getUser()));
+  var next=service.rotateAgent(12,9,caller);
+  assertNull(service.authenticate(created.token()));
+  assertNotNull(service.authenticate(next.token()));
+  doc.setInnerGroup(Map.of("mine",List.of(1L),"other",List.of(9L)));
+  assertFalse(service.allowed(identity,"POST","/api/canvases/12/access"));
+  service.revokeAgent(12,9,caller);
+  assertNull(service.authenticate(next.token()));
+ }
 }

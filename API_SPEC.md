@@ -368,6 +368,24 @@ Manager stream slots are separate from normal code execution slots. Existing run
 
 Validation (2026-11-04): actual public WSS browser connection to an isolated KVM verified UID/workspace, shell variables, Ctrl+C, reconnect and zero HTTP terminal polling. Local public-route echo: median 17.04ms, p95 19.39ms (20 keys; not a guarantee of external-network latency). Raw manager/guest stream: median ~10.5ms. Real bot tests rejected disjoint object groups, foreign Origins, ticket replay/expiry, and closed an active connection after permission revocation.
 
+### Container and image objects
+
+`POST /api/canvases/{id}/runtime/containers` (or the same path as a canvas socket service request, which is how a connected canvas sends it) with `{operation, objectId, image, command, env, tail, containers, images, passwordGrant}`. Containers run with Podman inside the canvas VM, not on the host.
+
+| operation | permission | body | result |
+|---|---|---|---|
+| `status` | canvas execute | `containers` (object ids ≤200), `images` (references ≤200) | `{vm:"running"\|"stopped", containers:{id:{status,image,exitCode,startedAt,job}}, images:{ref:{status,reference,size,job}}}` |
+| `start` | execute on the `container` object | `image` = `{source:"registry",reference}` or `{source:"dockerfile",dockerfile}` (≤64KB), `command` (≤4096), `env` (≤32 `KEY=VALUE`) | `{container, job}`: pulls or builds the image, then (re)creates and starts the container |
+| `stop` / `logs` / `exec` | execute on the `container` object | `tail` 1–500 for logs; `command` for exec (15s limit) | `{stopped}` / `{output,truncated}` / `{exitCode,output,timedOut,truncated}` |
+| `remove` | execute + write | — | `{removed}` |
+| `image_prepare` / `image_remove` | execute (+ write for remove) on the `container-image` object | `image` | `{job}` / `{removed}` |
+| `network_apply` | execute on every object the topology names, each with its role | `topology` (below), `basis` (canvas revision it was drawn at) | the applied summary; `{vm:"stopped",applied:false}` without booting a stopped VM |
+| `network_status` | execute on a network object or container | `objectId` | live interfaces, MAC table (switch), routes, LB connections and health, ACL rule hits |
+
+Network functions (NFV) for containers are drawn as `network-switch`, `network-router`, `network-lb` and `network-acl` objects joined by connectors; the FE sends the resulting topology `{switches:[{id,name,cidr}], routers:[{id,name,nat}], balancers:[{id,name,algorithm,health,ports:[{protocol,port,target}],backends:[containerId]}], acls:[{id,name,default,rules:[{action,direction,protocol,cidr,ports}]}], containers:[{id,name}], links:[{node,switch,acl}]}` with `network_apply` and with `start`. `status` with `network:true` adds the applied summary. The guest ignores a topology with an older `basis` than the one it applied in the last 30 s, and one it already applied.
+
+Errors: `INVALID_INPUT_VALUE` with the guest's message for invalid requests (for example an image in use, or a stopped container for exec); `RUNTIME_VM_UNAVAILABLE` when the guest has no container engine (or no network tools: `CONTAINER_NETWORK_MISSING`) yet, needs an agent upgrade, or is unreachable. Object state is mirrored into the items as `containerState` / `imageState` / `networkState` (history off; members with execute but not write may write only these), so every participant and the GPU capture of the object see it.
+
 ### 공유 값 객체와 미디어 상태
 
 객체 `kind: "value"`는 계산이나 코드 실행 없이 값을 공유합니다. `valueType`은 `real`(실수), `integer`, `button`(0/1), `select`(선택지 인덱스), `text`입니다. `valueNumber`, `valueText`, `valueMin`, `valueMax`, `valueStep`, `valueOptions`, `title`을 기존 객체 변경 API/브로커 operations의 patch로 저장합니다. 범위는 min < max, step > 0이며 숫자 값은 범위 안에 있어야 합니다. 정수 필드는 정수여야 합니다. 선택지는 1~32개이고 인덱스는 유효 범위 안이어야 합니다. 일반 객체와 동일한 그룹 읽기·쓰기 권한을 적용합니다.

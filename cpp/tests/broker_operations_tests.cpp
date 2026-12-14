@@ -8,6 +8,13 @@ void operations(){
  auto run=[&](Json ops){return agora::broker::prepare(ops,read,{"writers"},false);};
  auto reject=[&](Json ops){bool rejected=false;try{run(ops);}catch(const std::invalid_argument&){rejected=true;}AGORA_CHECK(rejected);};
  const std::unordered_set<std::string> all_roles{"writers","readers","disabled"},read_roles{"writers","readers"},write_roles{"writers"};
+ const std::unordered_set<std::string> disjoint{"other"};
+ for(const auto& op:Json::array({{{"action","create"},{"id","new"},{"patch",shape}},{{"action","delete"},{"id","box"}}})){
+  bool denied=false;
+  try{agora::broker::prepare(Json::array({op}),read,write_roles,false,&read_roles,nullptr,&all_roles,&disjoint,&disjoint);}
+  catch(const std::invalid_argument&){denied=true;}
+  AGORA_CHECK(denied);
+ }
  auto multi=shape;multi["permission"]=Json::array({"writers","readers","disabled"});
  auto shared=agora::broker::prepare(Json::array({{{"action","create"},{"id","shared"},{"patch",multi}}}),read,write_roles,false,&read_roles,nullptr,&all_roles);
  AGORA_CHECK(queryCanAccess(shared.items["shared"],{"readers"},false)&&!queryCanAccess(shared.items["shared"],{"disjoint"},false));
@@ -94,6 +101,24 @@ void operations(){
  auto status=agora::broker::prepare(Json::array({{{"action","patch"},{"id","status-code"},{"patch",{{"runtimeState",runtime}}}}}),read,none,false,&executors,&executors,&executors);
  AGORA_CHECK(status.items["status-code"]["locked"]==true&&status.items["status-code"]["runtimeState"]["status"]=="running");
  reject(Json::array({{{"action","patch"},{"id","status-code"},{"patch",{{"runtimeState",runtime},{"text","changed"}}}}}));
+ // Container, image and network objects keep their settings on their own role; executors mirror VM state.
+ auto box=shape;box["runtimeRole"]="container";box["containerName"]="web";box["containerCommand"]="";box["containerEnv"]="A=1";store["vm-box"]=box;
+ AGORA_CHECK(run(Json::array({{{"action","create"},{"id","vm-box2"},{"patch",box}}})).items["vm-box2"]["containerName"]=="web");
+ auto lan=shape;lan["runtimeRole"]="network-switch";lan["networkName"]="lan";lan["networkCidr"]="10.1.0.0/24";
+ auto lb=shape;lb["runtimeRole"]="network-lb";lb["lbAlgorithm"]="source-hash";lb["lbPorts"]="tcp 80 8080";lb["lbHealth"]=true;
+ auto guard=shape;guard["runtimeRole"]="network-acl";guard["aclDefault"]="deny";guard["aclRules"]="allow in tcp any 80";
+ auto edge=shape;edge["runtimeRole"]="network-router";edge["routerNat"]=false;
+ auto image=shape;image["runtimeRole"]="container-image";image["imageSource"]="dockerfile";image["dockerfile"]="FROM alpine\n";
+ for(const auto& [id,object]:std::vector<std::pair<std::string,Json>>{{"lan",lan},{"lb",lb},{"guard",guard},{"edge",edge},{"img",image}})AGORA_CHECK(run(Json::array({{{"action","create"},{"id",id},{"patch",object}}})).items[id]["runtimeRole"]==object["runtimeRole"]);
+ auto misplaced=lan;misplaced["aclRules"]="x";reject(Json::array({{{"action","create"},{"id","bad-net"},{"patch",misplaced}}}));
+ misplaced=lb;misplaced["lbAlgorithm"]="least";reject(Json::array({{{"action","create"},{"id","bad-net"},{"patch",misplaced}}}));
+ misplaced=edge;misplaced["routerNat"]="yes";reject(Json::array({{{"action","create"},{"id","bad-net"},{"patch",misplaced}}}));
+ misplaced=image;misplaced["networkState"]=Json::object();reject(Json::array({{{"action","create"},{"id","bad-net"},{"patch",misplaced}}}));
+ misplaced=box;misplaced["networkName"]="x";reject(Json::array({{{"action","create"},{"id","bad-net"},{"patch",misplaced}}}));
+ auto mirrored=agora::broker::prepare(Json::array({{{"action","patch"},{"id","vm-box"},{"patch",{{"networkState",{{"networks",Json::array()}}}}}}}),read,none,false,&executors,&executors,&executors);
+ AGORA_CHECK(mirrored.items["vm-box"]["networkState"]["networks"].is_array());
+ bool settings_denied=false;try{agora::broker::prepare(Json::array({{{"action","patch"},{"id","vm-box"},{"patch",{{"containerState",{{"status","running"}}},{"containerName","x"}}}}}),read,none,false,&executors,&executors,&executors);}catch(const std::invalid_argument&){settings_denied=true;}
+ AGORA_CHECK(settings_denied);
  auto executor=shape; executor["runtimeRole"]="executor";
  auto accepted=run(Json::array({{{"action","create"},{"id","executor"},{"patch",executor}}}));
  AGORA_CHECK(accepted.items["executor"]["runtimeRole"]=="executor");
@@ -110,6 +135,11 @@ void operations(){
  auto terminal=shape;terminal["runtimeRole"]="terminal";
  auto connected=run(Json::array({{{"action","create"},{"id","terminal"},{"patch",terminal}}}));
  AGORA_CHECK(connected.items["terminal"]["runtimeRole"]=="terminal");
+ auto ide=shape;ide["runtimeRole"]="ide";ide["ideTitle"]="VM IDE";ide["ideRootPath"]="/";ide["ideOpenPath"]="/src/main.py";ide["ideOpenTabs"]=Json::array({"/src/main.py"});
+ auto ide_created=run(Json::array({{{"action","create"},{"id","ide"},{"patch",ide}}}));
+ AGORA_CHECK(ide_created.items["ide"]["runtimeRole"]=="ide"&&ide_created.items["ide"]["ideOpenPath"]=="/src/main.py");
+ auto bad_ide=ide;bad_ide["ideRootPath"]="/../etc";reject(Json::array({{{"action","create"},{"id","bad-ide"},{"patch",bad_ide}}}));
+ auto bad_ide_role=shape;bad_ide_role["ideOpenPath"]="/main.py";reject(Json::array({{{"action","create"},{"id","bad-ide-role"},{"patch",bad_ide_role}}}));
  auto output=shape;output["runtimeRole"]="output";
  output["runtimeResults"]=Json::array({{{"runId","run-1"},{"codeId","code-1"},{"createdAt",123},{"exitCode",0},{"output","hello\n"},{"timedOut",false},{"truncated",false}}});
  auto saved=run(Json::array({{{"action","create"},{"id","result"},{"patch",output}}}));
@@ -188,5 +218,12 @@ void operations(){
  reject(Json::array({{{"action","patch"},{"id","ink"},{"patch",{{"points",more}}},{"points_append",{{"from",2},{"last",{{"x",0.15},{"y",0.25},{"pressure",0.5}}},{"points",more}}}}}));
  reject(Json::array({{{"action","patch"},{"id","box"},{"patch",Json::object()},{"points_append",{{"from",1},{"last",{{"x",0},{"y",0}}},{"points",more}}}}}));
  bool readonly_points=false;try{agora::broker::prepare(Json::array({{{"action","patch"},{"id","ink"},{"patch",Json::object()},{"points_append",{{"from",2},{"last",{{"x",0.15},{"y",0.25},{"pressure",0.5}}},{"points",more}}}}}),read,{"readers"},false);}catch(const std::invalid_argument& e){readonly_points=std::string(e.what())=="ITEM_ACCESS_DENIED"||std::string(e.what())=="ITEM_WRITE_DENIED";}AGORA_CHECK(readonly_points);
+ // Desmos-style WebGPU math graph object validation.
+ Json valid_graph={{"kind","shape"},{"shapeType","rectangle"},{"runtimeRole","graph"},{"graphMode","3d"},{"graphExpressions",Json::array({{{"id","e1"},{"latex","z = sin(x) * cos(y)"},{"color","#7c5ce6"},{"visible",true},{"opacity",0.85},{"style","solid"}},{{"id","e2"},{"latex","a = 1.5"},{"color","#2d70b3"},{"visible",true},{"slider",{{"min",-5},{"max",5},{"step",0.1}}}}})},{"graphView",{{"xMin",-6},{"xMax",6},{"yMin",-6},{"yMax",6},{"zMin",-4},{"zMax",4},{"yaw",0.7},{"pitch",0.55},{"distance",14},{"showAxes",true},{"showGrid",true},{"showLabels",true},{"edgeFade",true},{"wireframe3d",false},{"surfaceQuality","balanced"}}},{"x",0.2},{"y",0.2},{"width",0.44},{"height",0.36},{"shadowEnabled",false},{"permission","writers"}};
+ agora::broker::validate(valid_graph);
+ auto bad_graph_mode=valid_graph;bad_graph_mode["graphMode"]="4d";
+ bool graph_mode_rejected=false;try{agora::broker::validate(bad_graph_mode);}catch(const std::invalid_argument& e){graph_mode_rejected=std::string(e.what())=="ITEM_GRAPH_INVALID";}AGORA_CHECK(graph_mode_rejected);
+ Json non_graph_with_fields={{"kind","shape"},{"shapeType","rectangle"},{"runtimeRole","terminal"},{"graphMode","2d"},{"x",0.1},{"y",0.1},{"width",0.3},{"height",0.3},{"permission","writers"}};
+ bool non_graph_rejected=false;try{agora::broker::validate(non_graph_with_fields);}catch(const std::invalid_argument& e){non_graph_rejected=std::string(e.what())=="ITEM_GRAPH_INVALID";}AGORA_CHECK(non_graph_rejected);
 }
 int main(){return runTest("server authoritative operations, ACL, graph and CRDT union",operations);}

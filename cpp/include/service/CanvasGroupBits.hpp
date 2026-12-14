@@ -1,6 +1,7 @@
 #pragma once
 #include <nlohmann/json.hpp>
 #include <cstdint>
+#include <charconv>
 #include <iomanip>
 #include <optional>
 #include <sstream>
@@ -10,21 +11,59 @@
 #include <vector>
 
 inline constexpr std::size_t CANVAS_MAX_GROUPS=64;
-inline constexpr std::uint8_t CANVAS_READ=1,CANVAS_WRITE=2,CANVAS_EXECUTE=4;
-inline std::uint8_t canvasCapabilityBit(const std::string& name){return name=="read"?CANVAS_READ:name=="write"?CANVAS_WRITE:name=="execute"?CANVAS_EXECUTE:0;}
-inline std::uint8_t canvasPolicyBits(const nlohmann::json& value){
- if(value.is_number_integer()){auto n=value.get<long long>();return n>=0&&n<=7&&(n&1)?static_cast<std::uint8_t>(n):0;}
- if(!value.is_object()||!value.contains("read")||value["read"]!=true)return 0;
- return CANVAS_READ|(value.contains("write")&&value["write"]==true?CANVAS_WRITE:0)|(value.contains("execute")&&value["execute"]==true?CANVAS_EXECUTE:0);
+inline constexpr std::uint64_t CANVAS_READ=1,CANVAS_WRITE=2,CANVAS_EXECUTE=4;
+inline constexpr const char* canvasCapabilities[]={"read","write","execute","create","delete","chat","agent_create","name","description"};
+inline constexpr auto canvasKnownBits=(UINT64_C(1)<<std::size(canvasCapabilities))-1;
+inline std::uint64_t canvasCapabilityBit(const std::string& name){
+ unsigned i=0;
+ for(auto key:canvasCapabilities){if(name==key)return UINT64_C(1)<<i;++i;}
+ return 0;
 }
-inline std::optional<std::uint8_t> canvasPolicyInputBits(const nlohmann::json& value){
- if(value.is_number_integer()){auto n=value.get<long long>();if(n<0||n>7||((n&6)&&!(n&1)))return std::nullopt;return static_cast<std::uint8_t>(n);}
- if(!value.is_object()||value.size()!=3)return std::nullopt;
- for(const auto* name:{"read","write","execute"})if(!value.contains(name)||!value[name].is_boolean())return std::nullopt;
- if((value["write"]==true||value["execute"]==true)&&value["read"]!=true)return std::nullopt;
+// Bits 3..6 disable legacy defaults. Metadata changes require explicit grants.
+inline bool canvasPermits(std::uint64_t bits,const std::string& name){
+ if(!(bits&CANVAS_READ))return false;
+ const auto bit=canvasCapabilityBit(name);
+ if(bit>=8&&bit<=64)return !(bits&bit)&&(bit==64||(bits&CANVAS_WRITE));
+ return (bits&bit)!=0;
+}
+inline std::uint64_t canvasPolicyBits(const nlohmann::json& value){
+ if(value.is_number_integer()){
+  const auto bits=value.get<std::uint64_t>();
+  return bits&CANVAS_READ?bits:0;
+ }
+ if(!value.is_object()||!value.contains("read")||value["read"]!=true)return 0;
+ std::uint64_t bits=0;
+ for(auto key:canvasCapabilities){
+  auto bit=canvasCapabilityBit(key);
+  bool inverted=bit>=8&&bit<=64;
+  if(value.contains(key)&&value[key].is_boolean()&&value[key].get<bool>()!=inverted)bits|=bit;
+ }
+ return bits;
+}
+inline std::optional<std::uint64_t> canvasPolicyInputBits(const nlohmann::json& value){
+ // Full-width API masks are hex strings to avoid rounding in JavaScript.
+ if(value.is_string()){
+  const auto& text=value.get_ref<const std::string&>();
+  if(text.size()!=18||text.substr(0,2)!="0x")return std::nullopt;
+  std::uint64_t bits=0;
+  const auto end=text.data()+text.size();
+  auto parsed=std::from_chars(text.data()+2,end,bits,16);
+  if(parsed.ec!=std::errc{}||parsed.ptr!=end||(bits&&!(bits&CANVAS_READ)))return std::nullopt;
+  return bits;
+ }
+ if(value.is_number_integer()){
+  auto n=value.get<long long>();
+  if(n<0||static_cast<std::uint64_t>(n)>canvasKnownBits||(n&&!(n&1)))return std::nullopt;
+  return n;
+ }
+ if(!value.is_object()||(value.size()!=3&&value.size()!=std::size(canvasCapabilities)))return std::nullopt;
+ for(auto key:canvasCapabilities){
+  if(value.size()==3&&canvasCapabilityBit(key)>4)break;
+  if(!value.contains(key)||!value[key].is_boolean()||(value[key]==true&&value["read"]!=true))return std::nullopt;
+ }
  return canvasPolicyBits(value);
 }
-inline std::uint8_t canvasStoredGroupBits(const nlohmann::json& doc,const std::string& name){
+inline std::uint64_t canvasStoredGroupBits(const nlohmann::json& doc,const std::string& name){
  if(name=="admin-group")return 7;
  if(!doc.contains("group-permissions"))return 7;
  const auto& policies=doc["group-permissions"];if(!policies.is_object())return 0;
@@ -41,8 +80,15 @@ inline nlohmann::json canvasGroupBitLayout(const nlohmann::json& doc){
  for(const auto& entry:doc["inner-group"].items())if(!result.contains(entry.key()))for(unsigned index=0;index<64;++index)if(!(used&(std::uint64_t{1}<<index))){result[entry.key()]=index;used|=std::uint64_t{1}<<index;break;}
  return result;
 }
-inline nlohmann::json canvasPackedPolicies(const nlohmann::json& doc){
- nlohmann::json result=nlohmann::json::object();if(doc.contains("inner-group")&&doc["inner-group"].is_object())for(const auto& entry:doc["inner-group"].items())result[entry.key()]=canvasStoredGroupBits(doc,entry.key());return result;
+inline nlohmann::json canvasPackedPolicies(const nlohmann::json& doc,bool wire=false){
+ nlohmann::json result=nlohmann::json::object();
+ if(doc.contains("inner-group")&&doc["inner-group"].is_object())for(const auto& entry:doc["inner-group"].items()){
+  auto bits=canvasStoredGroupBits(doc,entry.key());
+  // Java long, Elasticsearch long and RedisJSON use signed storage.
+  if(wire)result[entry.key()]="0x"+canvasMaskHex(bits);
+  else result[entry.key()]=static_cast<std::int64_t>(bits);
+ }
+ return result;
 }
 class CanvasGroupBitIndex {
  std::unordered_map<std::string,std::uint64_t> bits_;

@@ -57,6 +57,8 @@ public:
     bool updateCanvasUncached(SpaceScope scope, int spaceId, const std::string& cppServerIp, int cppServerPort);
 
     // Resolve an active user from the nickname and tag in the canvas token.
+    int canvasServiceCreator(int canvas,int user);
+    bool ownsCanvasAgent(int canvas,int creator,int agent);
     int getActiveUserId(const std::string& nickname, int tagNumber);
     std::optional<int> getActiveUserIdChecked(const std::string& nickname, int tagNumber);
     std::optional<std::pair<std::string, int>> getUserHandle(int userId);

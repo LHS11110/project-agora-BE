@@ -6,16 +6,17 @@ public final class CanvasGroupPermissions {
  private CanvasGroupPermissions(){}
  public static boolean admin(CanvasDocument doc,Long userId){return userId!=null&&(userId.equals(doc.getAdminUserId())||(doc.getInnerGroup()!=null&&doc.getInnerGroup().getOrDefault("admin-group",List.of()).contains(userId)));}
  public static boolean group(CanvasDocument doc,String name,String capability){
+  if(CanvasGroupBits.capabilityBit(capability)==0)return false;
   if("admin-group".equals(name))return true;
-  var policies=doc.getGroupPermissions();if(policies==null)return false;if(!policies.containsKey(name))return true;
-  return (CanvasGroupBits.policyBits(policies.get(name))&CanvasGroupBits.capabilityBit(capability))!=0;
+  var policies=doc.getGroupPermissions();if(policies==null)return false;if(!policies.containsKey(name))return CanvasGroupBits.permits(7,capability);
+  return CanvasGroupBits.permits(CanvasGroupBits.policyBits(policies.get(name)),capability);
  }
  public static boolean allows(CanvasDocument doc,CustomUserDetails user,String capability){
   if(doc==null||user==null||user.getUserId()==null)return false;
   if(admin(doc,user.getUserId()))return true;
   // Absence preserves the behavior of existing canvases. Membership is checked by CanvasVisibility.
   if(doc.getGroupPermissions()==null)return false;
-  if(doc.getGroupPermissions().isEmpty())return true;
+  if(doc.getGroupPermissions().isEmpty())return CanvasGroupBits.permits(7,capability);
   var index=new CanvasGroupBits(doc);
   if(index.valid){
    Set<String> members=new HashSet<>(),allowed=new HashSet<>();
@@ -29,7 +30,7 @@ public final class CanvasGroupPermissions {
  }
  public static Map<String,Map<String,Boolean>> policies(CanvasDocument doc){
   var result=new LinkedHashMap<String,Map<String,Boolean>>();
-  if(doc.getInnerGroup()!=null)for(String name:doc.getInnerGroup().keySet())result.put(name,Map.of("read",group(doc,name,"read"),"write",group(doc,name,"write"),"execute",group(doc,name,"execute")));
+  if(doc.getInnerGroup()!=null)for(String name:doc.getInnerGroup().keySet()){var policy=new LinkedHashMap<String,Boolean>();for(var key:CanvasGroupBits.CAPABILITIES)policy.put(key,group(doc,name,key));result.put(name,policy);}
   return result;
  }
 }

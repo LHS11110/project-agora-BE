@@ -309,6 +309,31 @@ bool RegistryServiceMemory::updateCanvasUncached(SpaceScope scope, int canvasId,
     return scalar(storage_->query(sql)) == 1;
 }
 
+// Zero denotes a human, -1 a bot, positive IDs identify an agent creator.
+int RegistryServiceMemory::canvasServiceCreator(int canvas,int user) {
+    SqlCommand sql("SELECT oauth_provider, oauth_id FROM users WHERE user_id=@user AND status='ACTIVE';");
+    sql.addInt("@user",user);
+    const auto result=storage_->query(sql);
+    const auto* row=result?lastRow(*result):nullptr;
+    if(!row)throw std::invalid_argument("CANVAS_ACCESS_UNAUTHORIZED");
+    auto provider=cell(*row,0).value_or("");
+    if(provider!="agora-agent"&&provider!="agora-bot")return 0;
+    const auto binding=cell(*row,1).value_or("");
+    const auto prefix=std::to_string(canvas)+":";
+    if(binding.find(prefix)!=0)throw std::invalid_argument("CANVAS_ACCESS_UNAUTHORIZED");
+    if(provider=="agora-bot")return -1;
+    auto creator=number<int>(binding.substr(prefix.size(),binding.find(':',prefix.size())-prefix.size()));
+    if(!creator||*creator<=0)throw std::invalid_argument("CANVAS_ACCESS_UNAUTHORIZED");
+    return *creator;
+}
+
+bool RegistryServiceMemory::ownsCanvasAgent(int canvas,int creator,int agent) {
+    SqlCommand sql("SELECT user_id FROM users WHERE user_id=@agent AND oauth_provider='agora-agent' AND oauth_id LIKE @binding;");
+    sql.addInt("@agent",agent).addText("@binding",std::to_string(canvas)+":"+std::to_string(creator)+":%");
+    auto result=storage_->query(sql);
+    return result&&scalar(result).value_or(-1)==agent;
+}
+
 int RegistryServiceMemory::getActiveUserId(const std::string& nickname, int tagNumber) {
     return getActiveUserIdChecked(nickname, tagNumber).value_or(-1);
 }

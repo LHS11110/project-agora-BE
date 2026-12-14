@@ -231,6 +231,146 @@ public class CanvasRuntimeService {
         return exchange(payload);
     }
 
+    private static final java.util.regex.Pattern OBJECT_ID = java.util.regex.Pattern.compile("[a-zA-Z0-9_-]{1,128}");
+
+    public Map<String, Object> container(Integer canvasId, String operation, String objectId, Map<String, Object> image,
+            String command, java.util.List<String> env, Integer tail, java.util.List<String> containers, java.util.List<String> images) {
+        return container(canvasId, operation, objectId, image, command, env, tail, containers, images, null, null, null);
+    }
+
+    /** Topology keys and the object role each list holds; the guest validates the rest. */
+    public static final Map<String, String> NETWORK_ROLES = Map.of("switches", "network-switch", "routers", "network-router",
+            "balancers", "network-lb", "acls", "network-acl", "containers", "container");
+    private static final int MAX_TOPOLOGY_BYTES = 150_000;
+
+    /** Every object a drawn topology names, with the role it must have on the canvas. */
+    public static Map<String, String> topologyObjects(Map<String, Object> topology) {
+        var found = new java.util.LinkedHashMap<String, String>();
+        if (topology == null) return found;
+        for (var entry : NETWORK_ROLES.entrySet()) {
+            if (!(topology.get(entry.getKey()) instanceof java.util.List<?> list)) continue;
+            if (list.size() > 128) throw invalidContainer("네트워크 구성이 너무 큽니다.");
+            for (Object node : list) {
+                if (!(node instanceof Map<?, ?> map) || !(map.get("id") instanceof String id) || !OBJECT_ID.matcher(id).matches())
+                    throw invalidContainer("네트워크 객체를 확인하세요.");
+                if (found.put(id, entry.getValue()) != null) throw invalidContainer("네트워크 객체가 중복되었습니다.");
+            }
+        }
+        return found;
+    }
+
+    private Map<String, Object> networkTopology(Map<String, Object> topology) {
+        if (topology == null) throw invalidContainer("네트워크 구성이 필요합니다.");
+        if (!Set.of("switches", "routers", "balancers", "acls", "containers", "links").containsAll(topology.keySet()))
+            throw invalidContainer("네트워크 구성을 확인하세요.");
+        topologyObjects(topology);
+        try {
+            if (json.writeValueAsBytes(topology).length > MAX_TOPOLOGY_BYTES) throw invalidContainer("네트워크 구성이 너무 큽니다.");
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw invalidContainer("네트워크 구성을 확인하세요.");
+        }
+        return topology;
+    }
+
+    private static Long networkBasis(Long basis) {
+        if (basis != null && basis < 0) throw invalidContainer("네트워크 구성의 기준 버전을 확인하세요.");
+        return basis;
+    }
+
+    public Map<String, Object> container(Integer canvasId, String operation, String objectId, Map<String, Object> image,
+            String command, java.util.List<String> env, Integer tail, java.util.List<String> containers, java.util.List<String> images,
+            Map<String, Object> topology, Long basis, Boolean network) {
+        var request = new java.util.LinkedHashMap<String, Object>();
+        request.put("operation", operation);
+        switch (operation == null ? "" : operation) {
+            case "status" -> {
+                if (Boolean.TRUE.equals(network)) request.put("network", true);
+                request.put("containers", boundedIds(containers));
+                if (images != null && (images.size() > 200 || images.stream().anyMatch(value -> value == null || value.isBlank() || value.length() > 255)))
+                    throw invalidContainer("이미지 목록을 확인하세요.");
+                request.put("images", images == null ? java.util.List.of() : images);
+            }
+            case "image_prepare", "image_remove" -> request.put("image", containerImage(image));
+            case "start" -> {
+                request.put("container", containerId(objectId));
+                request.put("image", containerImage(image));
+                request.put("command", boundedCommand(command, false));
+                if (env != null && (env.size() > 32 || env.stream().anyMatch(value -> value == null || value.length() > 1100)))
+                    throw invalidContainer("환경 변수는 32개, 각 1100자 이하로 입력하세요.");
+                request.put("env", env == null ? java.util.List.of() : env);
+                if (topology != null) request.put("topology", networkTopology(topology));
+                if (networkBasis(basis) != null) request.put("basis", basis);
+            }
+            case "network_apply" -> {
+                request.put("topology", networkTopology(topology));
+                if (networkBasis(basis) != null) request.put("basis", basis);
+            }
+            case "network_status" -> request.put("object", containerId(objectId));
+            case "stop", "remove" -> request.put("container", containerId(objectId));
+            case "logs" -> {
+                request.put("container", containerId(objectId));
+                int lines = tail == null ? 200 : tail;
+                if (lines < 1 || lines > 500) throw invalidContainer("로그 줄 수는 1~500이어야 합니다.");
+                request.put("tail", lines);
+            }
+            case "exec" -> {
+                request.put("container", containerId(objectId));
+                request.put("command", boundedCommand(command, true));
+            }
+            default -> throw invalidContainer("지원하지 않는 컨테이너 요청입니다.");
+        }
+        return exchange(Map.of("canvasId", canvasId, "action", "container", "request", request));
+    }
+
+    private static CustomException invalidContainer(String message) {
+        return new CustomException(ErrorCode.INVALID_INPUT_VALUE, message);
+    }
+
+    private static String containerId(String value) {
+        if (value == null || !OBJECT_ID.matcher(value).matches()) throw invalidContainer("컨테이너 객체를 확인하세요.");
+        return value;
+    }
+
+    private static java.util.List<String> boundedIds(java.util.List<String> values) {
+        if (values == null) return java.util.List.of();
+        if (values.size() > 200) throw invalidContainer("상태를 확인할 객체가 너무 많습니다.");
+        values.forEach(CanvasRuntimeService::containerId);
+        return values;
+    }
+
+    private static String boundedCommand(String value, boolean required) {
+        String command = value == null ? "" : value;
+        if (command.length() > 4096 || (required && command.isBlank())) throw invalidContainer("명령은 1~4096자로 입력하세요.");
+        return command;
+    }
+
+    private static Map<String, Object> containerImage(Map<String, Object> image) {
+        if (image == null) throw invalidContainer("컨테이너에 이미지 객체를 연결하세요.");
+        Object source = image.get("source");
+        if ("registry".equals(source) && image.get("reference") instanceof String reference
+                && !reference.isBlank() && reference.length() <= 255 && image.size() == 2)
+            return Map.of("source", "registry", "reference", reference);
+        if ("dockerfile".equals(source) && image.get("dockerfile") instanceof String dockerfile
+                && !dockerfile.isBlank() && dockerfile.getBytes(StandardCharsets.UTF_8).length <= 65536 && image.size() == 2)
+            return Map.of("source", "dockerfile", "dockerfile", dockerfile);
+        throw invalidContainer("이미지는 레지스트리 이름 또는 64KB 이하의 Dockerfile로 지정하세요.");
+    }
+
+    private static CustomException containerFailure(String code, Object message) {
+        String detail = message instanceof String text && !text.isBlank() ? text : null;
+        return switch (code) {
+            case "CONTAINER_REQUEST_INVALID" -> new CustomException(ErrorCode.INVALID_INPUT_VALUE, detail == null ? "컨테이너 요청을 확인하세요." : detail);
+            case "CONTAINER_NETWORK_MISSING" -> new CustomException(ErrorCode.RUNTIME_VM_UNAVAILABLE,
+                    "이 캔버스 VM에는 네트워크 기능 도구가 아직 없습니다. 운영자가 게스트 이미지를 업그레이드해야 합니다.");
+            case "CONTAINER_ENGINE_MISSING" -> new CustomException(ErrorCode.RUNTIME_VM_UNAVAILABLE,
+                    "이 캔버스 VM에는 컨테이너 엔진이 아직 없습니다. 운영자가 게스트 이미지를 업그레이드해야 합니다.");
+            case "CONTAINER_AGENT_UPGRADE_REQUIRED" -> new CustomException(ErrorCode.RUNTIME_VM_UNAVAILABLE,
+                    "실행 중인 캔버스 VM이 이전 버전입니다. VM이 유휴 종료된 뒤(최대 15분) 다시 시도해주세요.");
+            default -> new CustomException(ErrorCode.RUNTIME_VM_UNAVAILABLE,
+                    detail == null ? "컨테이너 엔진을 사용할 수 없습니다." : "컨테이너 엔진 오류: " + detail);
+        };
+    }
+
     public Map<String, Object> settings(Integer canvasId) {
         return exchange(Map.of("canvasId", canvasId, "action", "settings_get"));
     }
@@ -361,6 +501,8 @@ public class CanvasRuntimeService {
                         if ("RUNTIME_CONFIG_INVALID".equals(result.get("error"))) {
                             throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, String.valueOf(result.getOrDefault("message", "실행 환경 설정을 확인하세요.")));
                         }
+                        if (result.get("error") instanceof String code && code.startsWith("CONTAINER_"))
+                            throw containerFailure(code, result.get("message"));
                         if (result.containsKey("error")) throw new IOException("Runtime unavailable");
                         return result;
                     }

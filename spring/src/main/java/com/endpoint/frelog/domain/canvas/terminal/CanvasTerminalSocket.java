@@ -58,7 +58,7 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
         if(tickets.size()>=1024)throw new IllegalStateException("Terminal ticket capacity reached");
         byte[] bytes=new byte[32];random.nextBytes(bytes);String secret=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         var ticket=new Ticket(scope,canvas,object,grant,authorization.substring(7),ip,user,isAdmin,nickname,account);
-        if(!ticket.token.startsWith(CanvasBotService.PREFIX)){
+        if(!CanvasBotService.serviceToken(ticket.token)){
             if(!tokens.validateToken(ticket.token)||!tokens.isUserAccessToken(ticket.token))throw new SecurityException("Authentication expired");
             ticket.sessionId=tokens.getSessionId(ticket.token);ticket.email=tokens.getEmailFromToken(ticket.token);ticket.mfaVersion=tokens.getMfaVersion(ticket.token);
             ticket.tokenIp=tokens.getClientIpFromToken(ticket.token);ticket.tokenUserId=tokens.getUserIdFromToken(ticket.token);
@@ -102,7 +102,7 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
     }
     private void validate(Connection c){
         var t=c.ticket;CustomUserDetails current;
-        if(t.token.startsWith(CanvasBotService.PREFIX)){
+        if(CanvasBotService.serviceToken(t.token)){
             if(t.scope!=DocumentScope.CANVAS)throw new SecurityException("Bot tokens are canvas-only");
             var identity=bots.authenticate(t.token);
             if(identity==null||!bots.allowed(identity,"POST","/api/canvases/"+t.canvas+"/runtime/terminal"))throw new SecurityException("Bot revoked");

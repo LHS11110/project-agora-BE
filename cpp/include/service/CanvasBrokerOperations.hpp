@@ -3,6 +3,7 @@
 #include "service/CanvasProject.hpp"
 #include "service/CanvasNotebookValidation.hpp"
 #include "service/CanvasValueValidation.hpp"
+#include "service/CanvasWorkspaceFiles.hpp"
 #pragma once
 #include "service/CanvasQueryRules.hpp"
 #include "service/CanvasQuestion.hpp"
@@ -15,8 +16,39 @@ namespace agora::broker {
 using Json=nlohmann::json;
 struct Mutation {Json items=Json::object(),previous=Json::object(),expected=Json::object(),translations=Json::array();bool only_translations=true;};
 inline const std::unordered_set<std::string>& objectFields(){
- static const std::unordered_set<std::string> fields={"timerDuration","timerRemaining","timerDeadline","frameId","animationPriority","frameOrder","frameLinkPriority","portfolioCursor","animation","animationPlayback","portfolioPages","portfolioDescription","projectType","projectBoard","projectIssueType","projectStatus","projectRequestedStatus","projectAssignee","projectPriority","projectStart","projectDue","projectParent","projectDependencies","projectSprint","projectPoints","projectRank","projectHistory","projectConfig","notebookCells","notebookResults","notebookCellIds","notebookId","notebookCell","notebookResult","valueType","valueNumber","valueMin","valueMax","valueStep","valueText","valueOptions","pdfPage","mediaState","mediaLoop","runtimeState","questionType","questionPrompt","questionOptions","questionAnswer","questionSubmitted","questionMaxScore","questionScore","questionFeedback","questionVersion","questionGradedVersion","kind","text","code","formula","format","filename","language","shapeType","visualStyle","volumeStyle","chartType","color","fill","permission","groupId","src","url","title","mediaType","from","to","fromPort","toPort","startHead","endHead","brush","embedUrl","videoId","renderMode","label","labelMode","groupTitle","thumbnail","cornerStyle","runtimeRole","runtimeResults","shadowBlur","shadowOpacity","shadowOffsetX","shadowOffsetY","depth","x","y","width","height","rotation","fontSize","strokeWidth","bend","opacity","contentScale","contentScaleX","contentScaleY","bendPointCount","headSize","vertexCount","fillOpacity","sketchFillOpacity","points","rows","columns","simulatePressure","complete","strokeEnabled","shadowEnabled","locked","imageFrameEnabled","bendPoints","members","channelType","name","order","categoryId","automerge_snapshot","automerge_changes"};
+ static const std::unordered_set<std::string> fields={"containerName","containerCommand","containerEnv","containerState","imageSource","imageName","dockerfile","imageState","networkName","networkCidr","routerNat","lbAlgorithm","lbPorts","lbHealth","aclDefault","aclRules","networkState","timerDuration","timerRemaining","timerDeadline","frameId","animationPriority","frameOrder","frameLinkPriority","portfolioCursor","animation","animationPlayback","portfolioPages","portfolioDescription","projectType","projectBoard","projectIssueType","projectStatus","projectRequestedStatus","projectAssignee","projectPriority","projectStart","projectDue","projectParent","projectDependencies","projectSprint","projectPoints","projectRank","projectHistory","projectConfig","notebookCells","notebookResults","notebookCellIds","notebookId","notebookCell","notebookResult","valueType","valueNumber","valueMin","valueMax","valueStep","valueText","valueOptions","pdfPage","mediaState","mediaLoop","runtimeState","questionType","questionPrompt","questionOptions","questionAnswer","questionSubmitted","questionMaxScore","questionScore","questionFeedback","questionVersion","questionGradedVersion","kind","text","code","formula","format","filename","language","shapeType","visualStyle","volumeStyle","chartType","color","fill","permission","groupId","src","url","title","mediaType","from","to","fromPort","toPort","startHead","endHead","brush","embedUrl","videoId","renderMode","label","labelMode","groupTitle","thumbnail","cornerStyle","runtimeRole","runtimeResults","shadowBlur","shadowOpacity","shadowOffsetX","shadowOffsetY","depth","x","y","width","height","rotation","fontSize","strokeWidth","bend","opacity","contentScale","contentScaleX","contentScaleY","bendPointCount","headSize","vertexCount","fillOpacity","sketchFillOpacity","points","rows","columns","simulatePressure","complete","strokeEnabled","shadowEnabled","locked","imageFrameEnabled","bendPoints","members","channelType","name","order","categoryId","ideTitle","ideRootPath","ideOpenPath","ideOpenTabs","graphMode","graphExpressions","graphView","automerge_snapshot","automerge_changes"};
  return fields;
+}
+// Containers, their images and the network functions around them (switch, router,
+// load balancer, ACL). Settings stay on the object of their role; the *State fields
+// are small mirrors of the canvas VM written by members who may execute.
+inline bool containerRole(const std::string& role){
+ return role=="container"||role=="container-image"||role=="network-switch"||role=="network-router"||role=="network-lb"||role=="network-acl";
+}
+inline void validateContainerObject(const Json& item){
+ const auto role=item.value("runtimeRole",std::string());
+ const auto text=[&](const char* field,std::size_t limit,const std::string& owner){
+  if(!item.contains(field))return;
+  if((owner!="*"&&role!=owner)||!item[field].is_string()||item[field].get<std::string>().size()>limit)throw std::invalid_argument("ITEM_CONTAINER_INVALID");
+ };
+ const auto flag=[&](const char* field,const std::string& owner){
+  if(item.contains(field)&&(role!=owner||!item[field].is_boolean()))throw std::invalid_argument("ITEM_CONTAINER_INVALID");
+ };
+ const auto state=[&](const char* field,bool allowed,std::size_t limit){
+  if(item.contains(field)&&!item[field].is_null()&&(!allowed||!item[field].is_object()||item[field].dump().size()>limit))throw std::invalid_argument("ITEM_CONTAINER_INVALID");
+ };
+ const bool network=role.rfind("network-",0)==0&&containerRole(role);
+ text("containerName",320,"container");text("containerCommand",16384,"container");text("containerEnv",160000,"container");
+ text("imageSource",16,"container-image");text("imageName",1024,"container-image");text("dockerfile",262144,"container-image");
+ text("networkCidr",18,"network-switch");text("lbAlgorithm",16,"network-lb");text("lbPorts",32000,"network-lb");
+ text("aclDefault",8,"network-acl");text("aclRules",32000,"network-acl");
+ if(item.contains("networkName")&&(!network||!item["networkName"].is_string()||item["networkName"].get<std::string>().size()>320))throw std::invalid_argument("ITEM_CONTAINER_INVALID");
+ flag("routerNat","network-router");flag("lbHealth","network-lb");
+ if(item.contains("imageSource")&&item["imageSource"]!="registry"&&item["imageSource"]!="dockerfile")throw std::invalid_argument("ITEM_CONTAINER_INVALID");
+ if(item.contains("lbAlgorithm")&&item["lbAlgorithm"]!="round-robin"&&item["lbAlgorithm"]!="random"&&item["lbAlgorithm"]!="source-hash")throw std::invalid_argument("ITEM_CONTAINER_INVALID");
+ if(item.contains("aclDefault")&&item["aclDefault"]!="allow"&&item["aclDefault"]!="deny")throw std::invalid_argument("ITEM_CONTAINER_INVALID");
+ state("containerState",role=="container",4096);state("imageState",role=="container-image",4096);
+ state("networkState",network||role=="container",16384);
 }
 inline void validate(const Json& item){
  static const std::unordered_set<std::string> kinds={"frame","portfolio","project","text","note","code","math","shape","table","chart","question","value","image","link","connector","stroke","pdf","user-group","channel"};
@@ -43,7 +75,60 @@ inline void validate(const Json& item){
  if(item.contains("mediaLoop")&&(item.value("kind","")!="link"||!item["mediaLoop"].is_boolean()))throw std::invalid_argument("ITEM_MEDIA_STATE_INVALID");
  if(item.contains("locked")&&!item["locked"].is_boolean())throw std::invalid_argument("ITEM_LOCK_INVALID");
  if(item.contains("volumeStyle")&&(!item["volumeStyle"].is_string()||(item["volumeStyle"]!="solid"&&item["volumeStyle"]!="wireframe")))throw std::invalid_argument("ITEM_VOLUME_STYLE_INVALID");
- if(item.contains("runtimeRole")&&(item.value("kind","")!="shape"||!item["runtimeRole"].is_string()||(item["runtimeRole"]!="executor"&&item["runtimeRole"]!="output"&&item["runtimeRole"]!="terminal"&&item["runtimeRole"]!="notebook"&&item["runtimeRole"]!="notebook-cell"&&item["runtimeRole"]!="timer")))throw std::invalid_argument("ITEM_RUNTIME_ROLE_INVALID");
+ if(item.contains("runtimeRole")&&(item.value("kind","")!="shape"||!item["runtimeRole"].is_string()||(item["runtimeRole"]!="executor"&&item["runtimeRole"]!="output"&&item["runtimeRole"]!="terminal"&&item["runtimeRole"]!="notebook"&&item["runtimeRole"]!="notebook-cell"&&item["runtimeRole"]!="timer"&&item["runtimeRole"]!="ide"&&item["runtimeRole"]!="graph"&&!containerRole(item["runtimeRole"].get<std::string>()))))throw std::invalid_argument("ITEM_RUNTIME_ROLE_INVALID");
+ validateContainerObject(item);
+ const bool graph=item.value("runtimeRole","")=="graph";
+ if(graph||item.contains("graphMode")||item.contains("graphExpressions")||item.contains("graphView")){
+  if(!graph)throw std::invalid_argument("ITEM_GRAPH_INVALID");
+  if(item.contains("graphMode")&&(!item["graphMode"].is_string()||(item["graphMode"]!="2d"&&item["graphMode"]!="3d")))throw std::invalid_argument("ITEM_GRAPH_INVALID");
+  if(item.contains("graphExpressions")){
+   const auto& exprs=item["graphExpressions"];
+   if(!exprs.is_array()||exprs.size()>32||exprs.dump().size()>65536)throw std::invalid_argument("ITEM_GRAPH_INVALID");
+   static const std::unordered_set<std::string> expr_fields={"id","latex","color","visible","lineWidth","opacity","style","domain","slider"};
+   for(const auto& entry:exprs){
+    if(!entry.is_object())throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    for(const auto& field:entry.items())if(!expr_fields.count(field.key()))throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    if(!entry.contains("id")||!entry["id"].is_string()||entry["id"].get<std::string>().empty()||entry["id"].get<std::string>().size()>64)throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    if(!entry.contains("latex")||!entry["latex"].is_string()||entry["latex"].get<std::string>().size()>1000)throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    if(entry.contains("color")&&(!entry["color"].is_string()||entry["color"].get<std::string>().size()>32))throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    if(entry.contains("visible")&&!entry["visible"].is_boolean())throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    if(entry.contains("lineWidth")&&(!entry["lineWidth"].is_number()||!std::isfinite(entry["lineWidth"].get<double>())||entry["lineWidth"].get<double>()<0.5||entry["lineWidth"].get<double>()>12.0))throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    if(entry.contains("opacity")&&(!entry["opacity"].is_number()||!std::isfinite(entry["opacity"].get<double>())||entry["opacity"].get<double>()<0.0||entry["opacity"].get<double>()>1.0))throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    if(entry.contains("style")&&(!entry["style"].is_string()||(entry["style"]!="solid"&&entry["style"]!="dashed"&&entry["style"]!="dotted"&&entry["style"]!="wireframe")))throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    if(entry.contains("domain")&&!entry["domain"].is_null()){
+     if(!entry["domain"].is_array()||entry["domain"].size()!=2||!entry["domain"][0].is_number()||!entry["domain"][1].is_number()||!std::isfinite(entry["domain"][0].get<double>())||!std::isfinite(entry["domain"][1].get<double>()))throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    }
+    if(entry.contains("slider")&&!entry["slider"].is_null()){
+     const auto& sl=entry["slider"];
+     if(!sl.is_object()||!sl.contains("min")||!sl.contains("max")||!sl["min"].is_number()||!sl["max"].is_number()||!std::isfinite(sl["min"].get<double>())||!std::isfinite(sl["max"].get<double>()))throw std::invalid_argument("ITEM_GRAPH_INVALID");
+     if(sl.contains("step")&&(!sl["step"].is_number()||!std::isfinite(sl["step"].get<double>())||sl["step"].get<double>()<0.0))throw std::invalid_argument("ITEM_GRAPH_INVALID");
+    }
+   }
+  }
+  if(item.contains("graphView")){
+   const auto& view=item["graphView"];
+   if(!view.is_object()||view.dump().size()>2048)throw std::invalid_argument("ITEM_GRAPH_INVALID");
+   static const std::unordered_set<std::string> view_num={"xMin","xMax","yMin","yMax","zMin","zMax","yaw","pitch","distance"};
+   static const std::unordered_set<std::string> view_bool={"showAxes","showGrid","showLabels","polarGrid","edgeFade","wireframe3d"};
+   for(const auto& field:view.items()){
+    if(view_num.count(field.key())){if(!field.value().is_number()||!std::isfinite(field.value().get<double>()))throw std::invalid_argument("ITEM_GRAPH_INVALID");}
+    else if(view_bool.count(field.key())){if(!field.value().is_boolean())throw std::invalid_argument("ITEM_GRAPH_INVALID");}
+    else if(field.key()=="surfaceQuality"){if(!field.value().is_string()||(field.value()!="fast"&&field.value()!="balanced"&&field.value()!="high"))throw std::invalid_argument("ITEM_GRAPH_INVALID");}
+    else throw std::invalid_argument("ITEM_GRAPH_INVALID");
+   }
+  }
+ }
+ const bool ide=item.value("runtimeRole","")=="ide";
+ if(ide||item.contains("ideTitle")||item.contains("ideRootPath")||item.contains("ideOpenPath")||item.contains("ideOpenTabs")){
+  if(!ide)throw std::invalid_argument("ITEM_IDE_INVALID");
+  if(item.contains("ideTitle")&&(!item["ideTitle"].is_string()||item["ideTitle"].get<std::string>().size()>160))throw std::invalid_argument("ITEM_IDE_INVALID");
+  if(item.contains("ideRootPath")&&!agora::workspace::path(item["ideRootPath"]))throw std::invalid_argument("ITEM_IDE_INVALID");
+  if(item.contains("ideOpenPath")&&(!item["ideOpenPath"].is_string()||(!item["ideOpenPath"].get<std::string>().empty()&&!agora::workspace::path(item["ideOpenPath"]))))throw std::invalid_argument("ITEM_IDE_INVALID");
+  if(item.contains("ideOpenTabs")){
+   if(!item["ideOpenTabs"].is_array()||item["ideOpenTabs"].size()>16)throw std::invalid_argument("ITEM_IDE_INVALID");
+   for(const auto& tab:item["ideOpenTabs"])if(!agora::workspace::path(tab))throw std::invalid_argument("ITEM_IDE_INVALID");
+  }
+ }
  const bool timer=item.value("runtimeRole","")=="timer";
  if(timer||item.contains("timerDuration")||item.contains("timerRemaining")||item.contains("timerDeadline")){
   if(!timer)throw std::invalid_argument("ITEM_TIMER_INVALID");
@@ -92,7 +177,8 @@ inline void validate(const Json& item){
  }
 }
 inline Mutation prepare(const Json& operations,const std::function<std::optional<Json>(const std::string&)>& read,
- const std::unordered_set<std::string>& groups,bool admin,const std::unordered_set<std::string>* readable=nullptr,const std::unordered_set<std::string>* executable=nullptr,const std::unordered_set<std::string>* memberships=nullptr){
+ const std::unordered_set<std::string>& groups,bool admin,const std::unordered_set<std::string>* readable=nullptr,const std::unordered_set<std::string>* executable=nullptr,const std::unordered_set<std::string>* memberships=nullptr,
+ const std::unordered_set<std::string>* creators=nullptr,const std::unordered_set<std::string>* deleters=nullptr){
  if(!operations.is_array()||operations.empty()||operations.size()>512)throw std::invalid_argument("QUERY_BATCH_INVALID");
  Mutation result;
  auto get=[&](const std::string& id)->Json{
@@ -134,7 +220,7 @@ inline Mutation prepare(const Json& operations,const std::function<std::optional
    if(operation.contains("expected_revision")&&(!operation["expected_revision"].is_number_integer()||old.is_null()||operation["expected_revision"]!=result.expected[id]))throw std::invalid_argument("CANVAS_WRITE_CONFLICT");
    if(action=="delete"){
     if(!old.is_null()&&old.value("kind","")=="project"&&old.value("projectType","")=="board"&&!admin)throw std::invalid_argument("PROJECT_MANAGE_DENIED");
-    if(!old.is_null()&&!queryCanAccess(old,groups,admin))throw std::invalid_argument("ITEM_WRITE_DENIED");
+    if(!old.is_null()&&!queryCanAccess(old,deleters?*deleters:groups,admin))throw std::invalid_argument("ITEM_WRITE_DENIED");
     if(queryObjectLocked(old))throw std::invalid_argument("ITEM_LOCKED");
     if(!old.is_null()&&old.value("type","")=="chat_room")throw std::invalid_argument("CHAT_QUERY_REQUIRED");
     result.items[id]=nullptr;continue;
@@ -212,11 +298,14 @@ inline Mutation prepare(const Json& operations,const std::function<std::optional
    if(!old.is_null()&&old.value("kind","")!=item.value("kind",""))throw std::invalid_argument("ITEM_KIND_INVALID");
    const bool output_only=action=="patch"&&old.is_object()&&old.value("runtimeRole","")=="output"&&patch.size()==1&&patch.contains("runtimeResults")&&unset.empty();
    const bool state_only=!operation.contains("notebook_edits")&&action=="patch"&&old.is_object()&&agora::shared::runtimeTarget(old)&&patch.size()==1&&patch.contains("runtimeState")&&unset.empty();
+   // Members who may execute mirror what the canvas VM reports into container and network objects.
+   const bool vm_state_only=!operation.contains("notebook_edits")&&!operation.contains("text_edits")&&action=="patch"&&old.is_object()&&containerRole(old.value("runtimeRole",std::string()))&&patch.size()+unset.size()==1&&
+    [&]{for(const char* field:{"containerState","imageState","networkState"})if(patch.contains(field)||(unset.size()==1&&unset[0]==field))return true;return false;}();
    const bool notebook_only=!operation.contains("notebook_edits")&&action=="patch"&&old.is_object()&&old.value("runtimeRole","")=="notebook"&&patch.size()==1&&patch.contains("notebookResults")&&unset.empty();
    const bool notebook_cell_result_only=action=="patch"&&old.is_object()&&old.value("runtimeRole","")=="notebook-cell"&&patch.size()==1&&patch.contains("notebookResult")&&unset.empty();
    const bool result_delta_only=action=="patch"&&old.is_object()&&old.value("runtimeRole",std::string())=="notebook"&&operation.contains("notebook_results")&&patch.empty()&&unset.empty();
-   const bool execution_only=!operation.contains("notebook_structure")&&!operation.contains("text_edits")&&!operation.contains("notebook_edits")&&(output_only||state_only||notebook_only||notebook_cell_result_only||result_delta_only);
-   const auto& writers=execution_only&&executable?*executable:groups;
+   const bool execution_only=!operation.contains("notebook_structure")&&!operation.contains("text_edits")&&!operation.contains("notebook_edits")&&(output_only||state_only||vm_state_only||notebook_only||notebook_cell_result_only||result_delta_only);
+   const auto& writers=execution_only&&executable?*executable:action=="create"&&creators?*creators:groups;
    if(!old.is_null()&&!queryCanAccess(old,writers,admin))throw std::invalid_argument("ITEM_WRITE_DENIED");
    agora::question::validateRevision(old,item);validate(item);bool project_manager=false;
    if(item.value("kind","")=="project"){

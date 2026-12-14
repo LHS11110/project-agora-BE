@@ -43,7 +43,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                     FilterChain filterChain) throws ServletException, IOException {
         String token = resolveToken(request);
 
-        if (token != null && token.startsWith(com.endpoint.frelog.domain.canvas.bot.CanvasBotService.PREFIX)) {
+        if (token != null && com.endpoint.frelog.domain.canvas.bot.CanvasBotService.serviceToken(token)) {
             var identity = bots == null ? null : bots.authenticate(token);
             if (identity == null || !bots.allowed(identity, request.getMethod(), request.getRequestURI())) {
                 SecurityContextHolder.clearContext();response.setStatus(identity==null?401:403);response.setContentType(MediaType.APPLICATION_JSON_VALUE);response.setCharacterEncoding("UTF-8");

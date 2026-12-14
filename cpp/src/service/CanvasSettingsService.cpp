@@ -52,7 +52,7 @@ static nlohmann::json canvasSettingsSnapshot(const nlohmann::json& doc, Registry
         {"visibility", canvasIsPublic(doc) ? "public" : "private"},
         {"settings_revision", doc.value("settings-revision", 0LL)},
         {"participants", participants},
-        {"group_permissions",canvasGroupPolicies(doc)},{"group_permission_bits",canvasPackedPolicies(doc)},{"group_bits",canvasGroupBitLayout(doc)},
+        {"group_permissions",canvasGroupPolicies(doc)},{"group_permission_bits",canvasPackedPolicies(doc,true)},{"group_bits",canvasGroupBitLayout(doc)},
         {"can_manage",groupsForUser(doc,user_id).second}
     };
 }
@@ -89,7 +89,7 @@ CanvasSettingsTaskResult CanvasSettingsService::execute(
         return result;
     }
     if (type != "canvas_settings_update") return reject("SETTINGS_INVALID_INPUT");
-    if (!groupsForUser(doc, user_id).second) return reject("SETTINGS_ACCESS_DENIED");
+    const bool manager=groupsForUser(doc,user_id).second;
     if (!event.contains("expected_revision") || !event["expected_revision"].is_number_integer()) {
         return reject("SETTINGS_REVISION_REQUIRED");
     }
@@ -104,6 +104,14 @@ CanvasSettingsTaskResult CanvasSettingsService::execute(
     if (!event.contains("field") || !event["field"].is_string()) return reject("SETTINGS_INVALID_INPUT");
 
     const std::string field = event["field"].get<std::string>();
+    if(!manager){
+        if(scope!=SpaceScope::Canvas||!isCanvasParticipant(doc,user_id))return reject("SETTINGS_ACCESS_DENIED");
+        if(field=="participant_add"||field=="participant_remove"){
+            // Only the creator's own service account. Check the resolved ID below.
+        }else if((field!="name"&&field!="description")||groupsForUser(doc,user_id,field).first.empty()){
+            return reject("SETTINGS_ACCESS_DENIED");
+        }
+    }
     std::vector<std::pair<std::string, nlohmann::json>> changes;
     std::map<std::string, nlohmann::json> es_changes;
     std::map<std::string, nlohmann::json> original_settings;
@@ -141,9 +149,18 @@ CanvasSettingsTaskResult CanvasSettingsService::execute(
         for(const auto& group:value.items()) {
             if(!doc["inner-group"].contains(group.key()))return reject("SETTINGS_INVALID_INPUT");
             const auto bits=canvasPolicyInputBits(group.value());if(!bits)return reject("SETTINGS_INVALID_INPUT");
-            if(group.key()=="admin-group"&&*bits!=7)return reject("SETTINGS_OWNER_REQUIRED");
-            packed[group.key()]=*bits;
+            if(group.key()=="admin-group"){
+                if(*bits!=7&&*bits!=(7|canvasCapabilityBit("name")|canvasCapabilityBit("description")))
+                    return reject("SETTINGS_OWNER_REQUIRED");
+                packed[group.key()]=7;
+            }else{
+                // A named update only changes capabilities the editor knows about.
+                const auto reserved=group.value().is_object()&&*bits?
+                    canvasStoredGroupBits(doc,group.key())&~canvasKnownBits:0;
+                packed[group.key()]=*bits|reserved;
+            }
         }
+        if(packed.size()!=doc["inner-group"].size())return reject("SETTINGS_INVALID_INPUT");
         rememberOriginal("group-permissions");doc["group-permissions"]=packed;addChange("group-permissions",packed);
     } else if (field == "visibility") {
         if (!event.contains("value") || !event["value"].is_string()) return reject("SETTINGS_INVALID_INPUT");
@@ -204,6 +221,8 @@ CanvasSettingsTaskResult CanvasSettingsService::execute(
             if (isCanvasParticipant(doc, target_id)) return reject("SETTINGS_ALREADY_PARTICIPANT");
             doc["people"].push_back(target_id);
             const std::string group = event.contains("group")&&event["group"].is_string()?event["group"].get<std::string>():doc.value("init-group",std::string("default"));
+            if(!manager&&(!db.ownsCanvasAgent(canvas_id,user_id,target_id)||
+                !groupsForUser(doc,user_id,"agent_create").first.count(group)))return reject("SETTINGS_ACCESS_DENIED");
             if(!doc["inner-group"].contains(group)||group=="admin-group"||!canvasGroupCapability(doc,group,"read"))return reject("GROUP_READ_REQUIRED");
             if (!doc["inner-group"].contains(group) || !doc["inner-group"][group].is_array()) {
                 doc["inner-group"][group] = nlohmann::json::array();
@@ -219,6 +238,7 @@ CanvasSettingsTaskResult CanvasSettingsService::execute(
                 }
             }
             if (target_id <= 0) return reject("SETTINGS_USER_NOT_FOUND");
+            if(!manager&&!db.ownsCanvasAgent(canvas_id,user_id,target_id))return reject("SETTINGS_ACCESS_DENIED");
             if (doc.contains("admin-user-id") && doc["admin-user-id"].is_number_integer()
                 && doc["admin-user-id"].get<int>() == target_id) return reject("SETTINGS_OWNER_REQUIRED");
             nlohmann::json remaining = nlohmann::json::array();

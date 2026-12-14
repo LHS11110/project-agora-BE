@@ -3,6 +3,8 @@ package com.endpoint.frelog.global.exception;
 import org.springframework.http.HttpStatus;
 
 public enum ErrorCode {
+    KUBE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "KUBE_001", "Kubernetes 연결 설정과 캔버스 전용 인증 정보를 확인하세요."),
+    KUBE_CONFLICT(HttpStatus.CONFLICT, "KUBE_002", "배포 상태가 변경되었습니다. 새로 고침 후 다시 시도하세요."),
     EMAIL_VERIFICATION_REQUIRED(HttpStatus.BAD_REQUEST, "EMAIL_001", "이메일 인증을 완료해주세요."),
     EMAIL_VERIFICATION_INVALID(HttpStatus.BAD_REQUEST, "EMAIL_002", "인증 코드가 올바르지 않거나 만료되었습니다. 다시 확인해주세요."),
     EMAIL_VERIFICATION_RATE_LIMIT(HttpStatus.TOO_MANY_REQUESTS, "EMAIL_003", "인증 요청이 너무 많습니다. 잠시 후 다시 시도해주세요."),

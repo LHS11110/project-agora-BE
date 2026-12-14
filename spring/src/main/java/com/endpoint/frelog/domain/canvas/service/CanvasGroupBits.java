@@ -26,10 +26,26 @@ public final class CanvasGroupBits {
   if(permission instanceof Map<?,?> groups)for(var entry:groups.entrySet())if(Boolean.TRUE.equals(entry.getValue())||(entry.getValue() instanceof Number n&&n.doubleValue()>0))result|=bits.getOrDefault(entry.getKey(),0L);
   if(masks.size()>=2048)masks.clear();masks.put(permission,result);return result;
  }
- public static int policyBits(Object policy){
-  if(policy instanceof Number n){double d=n.doubleValue();int value=n.intValue();return d==value&&value>=0&&value<=7&&(value&READ)!=0?value:0;}
+ public static long policyBits(Object policy){
+  if(policy instanceof Number n){long value=n.longValue();return (n instanceof Integer||n instanceof Long)&&(value&READ)!=0?value:0;}
   if(!(policy instanceof Map<?,?> p)||!Boolean.TRUE.equals(p.get("read")))return 0;
-  return READ|(Boolean.TRUE.equals(p.get("write"))?WRITE:0)|(Boolean.TRUE.equals(p.get("execute"))?EXECUTE:0);
+  long bits=0;
+  for(String key:CAPABILITIES){
+   long bit=capabilityBit(key);
+   if(p.get(key) instanceof Boolean value&&value!=(bit>=8&&bit<=64))bits|=bit;
+  }
+  return bits;
  }
- public static int capabilityBit(String name){return switch(name){case "read"->READ;case "write"->WRITE;case "execute"->EXECUTE;default->0;};}
+ public static final List<String> CAPABILITIES=List.of("read","write","execute","create","delete","chat","agent_create","name","description");
+ public static long capabilityBit(String name){
+  int i=CAPABILITIES.indexOf(name);
+  return i<0?0:1L<<i;
+ }
+ // Bits 3..6 restrict legacy defaults, so masks 1,3,5,7 retain their meaning.
+ public static boolean permits(long bits,String name){
+  if((bits&READ)==0)return false;
+  long bit=capabilityBit(name);
+  if(bit>=8&&bit<=64)return (bits&bit)==0&&(bit==64||(bits&WRITE)!=0);
+  return (bits&bit)!=0;
+ }
 }

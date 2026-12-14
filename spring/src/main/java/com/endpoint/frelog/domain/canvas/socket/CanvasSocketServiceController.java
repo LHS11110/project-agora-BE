@@ -35,6 +35,10 @@ public class CanvasSocketServiceController {
  public CanvasSocketServiceController(CanvasService canvases,CanvasResourceService resources,CanvasMediaController media,CanvasPdfController pdf,CanvasController canvasController,CanvasBotService bots,CanvasGithubService github,UserProfileController profiles,CanvasTerminalSocket terminal,UserRepository users,ObjectMapper json,com.endpoint.frelog.domain.link.LinkPreviewController links,@Value("${CPP_INTERNAL_API_TOKEN:}") String token){this(canvases,resources,media,pdf,canvasController,bots,github,profiles,terminal,users,json,links,null,token);}
  @org.springframework.beans.factory.annotation.Autowired
  public CanvasSocketServiceController(CanvasService canvases,CanvasResourceService resources,CanvasMediaController media,CanvasPdfController pdf,CanvasController canvasController,CanvasBotService bots,CanvasGithubService github,UserProfileController profiles,CanvasTerminalSocket terminal,UserRepository users,ObjectMapper json,com.endpoint.frelog.domain.link.LinkPreviewController links,CanvasRuntimeService runtime,@Value("${CPP_INTERNAL_API_TOKEN:}") String token){this.canvases=canvases;this.resources=resources;this.media=media;this.pdf=pdf;this.canvasController=canvasController;this.bots=bots;this.github=github;this.profiles=profiles;this.terminal=terminal;this.users=users;this.json=json;this.links=links;this.runtime=runtime;this.internalToken=token.getBytes(StandardCharsets.UTF_8);}
+ private com.endpoint.frelog.domain.canvas.controller.CanvasRuntimeController runtimeController;
+ /** Container requests from a connected canvas take the same per-object checks as the HTTP endpoint. */
+ @org.springframework.beans.factory.annotation.Autowired(required=false)
+ public void setRuntimeController(com.endpoint.frelog.domain.canvas.controller.CanvasRuntimeController runtimeController){this.runtimeController=runtimeController;}
  private static ResponseStatusException fail(HttpStatus status,String reason){return new ResponseStatusException(status,reason);}
  @PostMapping public Object dispatch(@RequestHeader(value="X-Agora-Internal-Token",defaultValue="") String supplied,@RequestBody Map<String,Object> input)throws IOException{return exchange(supplied,json.valueToTree(input));}
  public Object exchange(String supplied,JsonNode input)throws IOException{
@@ -50,7 +54,7 @@ public class CanvasSocketServiceController {
   var document=scope==DocumentScope.CANVAS
    ?canvases.getCanvasItemDocument(id,user,"socket-service-access")
    :canvases.getItemDocument(scope,id,user,"socket-service-access");
-  String capability=(path.equals("/runtime/terminal/ticket")||path.equals("/runtime/terminal/account"))?"execute":(operation.equals("resource")||operation.equals("api")&&(method.equals("GET")||path.startsWith("/github")||path.equals("/link-preview")||path.equals("/access")))?"read":"write";
+  String capability=(path.equals("/runtime/terminal/ticket")||path.equals("/runtime/terminal/account")||path.equals("/runtime/containers")||path.equals("/runtime/kubernetes"))?"execute":(operation.equals("resource")||operation.equals("api")&&(method.equals("GET")||path.matches("/agents(?:/[1-9][0-9]*(?:/rotate)?)?")||path.startsWith("/github")||path.equals("/link-preview")||path.equals("/access")))?"read":"write";
   if(!CanvasGroupPermissions.allows(document,user,capability))throw fail(HttpStatus.FORBIDDEN,"Canvas permission denied");
   if(operation.equals("upload_begin"))return begin(scope,id,uid,path,request);
   if(operation.equals("upload_chunk")||operation.equals("upload_finish")||operation.equals("upload_cancel")){
@@ -100,6 +104,8 @@ public class CanvasSocketServiceController {
   if(!operation.equals("api"))throw fail(HttpStatus.BAD_REQUEST,"Unknown canvas operation");
   JsonNode body=request.path("body");
   if(scope==DocumentScope.CANVAS){
+   if(path.equals("/agents")){if(method.equals("GET"))return bots.agents(id,user);if(method.equals("POST"))return bots.createAgent(id,body.path("name").asText(),body.path("group").asText(),user);}
+   if(path.matches("/agents/[1-9][0-9]*(/rotate)?")){long bot=Long.parseLong(path.split("/")[2]);if(method.equals("DELETE")&&!path.endsWith("/rotate")){bots.revokeAgent(id,bot,user);return Map.of();}if(method.equals("POST")&&path.endsWith("/rotate"))return bots.rotateAgent(id,bot,user);}
    if(path.equals("/bots")){if(method.equals("GET"))return bots.list(id,user);if(method.equals("POST"))return bots.create(id,body.path("name").asText(),user);}
    if(path.matches("/bots/[1-9][0-9]*(/rotate)?")){long bot=Long.parseLong(path.split("/")[2]);if(method.equals("DELETE")&&!path.endsWith("/rotate")){bots.revoke(id,bot,user);return Map.of();}if(method.equals("POST")&&path.endsWith("/rotate"))return bots.rotate(id,bot,user);}
    if(path.equals("/github")&&method.equals("GET"))return github.context(id,user);
@@ -133,6 +139,14 @@ public class CanvasSocketServiceController {
     if(path.equals("/github/initialized")){github.initialized(id,json.treeToValue(body,CanvasGithubService.BranchRequest.class),user);return Map.of();}
     if(path.equals("/github/permissions"))return github.policy(id,json.treeToValue(body,CanvasGithubService.Policy.class),user);
     if(path.equals("/github/authorize"))return github.authorize(id,json.treeToValue(body,CanvasGithubService.Action.class),user);
+   }
+   if(scope==DocumentScope.CANVAS&&path.equals("/runtime/kubernetes")&&method.equals("POST")){
+    if(runtimeController==null)throw fail(HttpStatus.SERVICE_UNAVAILABLE,"Runtime service unavailable");
+    return runtimeController.kubernetes(id,json.treeToValue(body,com.endpoint.frelog.domain.canvas.service.KubernetesDeployments.Request.class),user).getBody();
+   }
+   if(scope==DocumentScope.CANVAS&&path.equals("/runtime/containers")){
+    if(runtimeController==null)throw fail(HttpStatus.SERVICE_UNAVAILABLE,"Runtime service unavailable");
+    return runtimeController.containers(id,json.treeToValue(body,com.endpoint.frelog.domain.canvas.controller.CanvasRuntimeController.ContainerRequest.class),user).getBody();
    }
    if(path.equals("/runtime/terminal/ticket")){
     Map<String,Object> terminalAccount=body.has("account")&&body.get("account").isObject()?json.convertValue(body.get("account"),new com.fasterxml.jackson.core.type.TypeReference<>(){}):null;
