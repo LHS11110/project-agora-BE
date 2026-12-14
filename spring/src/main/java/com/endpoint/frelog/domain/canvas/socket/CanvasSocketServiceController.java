@@ -54,7 +54,7 @@ public class CanvasSocketServiceController {
   var document=scope==DocumentScope.CANVAS
    ?canvases.getCanvasItemDocument(id,user,"socket-service-access")
    :canvases.getItemDocument(scope,id,user,"socket-service-access");
-  String capability=(path.equals("/runtime/terminal/ticket")||path.equals("/runtime/terminal/account")||path.equals("/runtime/containers")||path.equals("/runtime/kubernetes"))?"execute":(operation.equals("resource")||operation.equals("api")&&(method.equals("GET")||path.matches("/agents(?:/[1-9][0-9]*(?:/rotate)?)?")||path.startsWith("/github")||path.equals("/link-preview")||path.equals("/access")))?"read":"write";
+  String capability=(path.equals("/runtime/terminal/ticket")||path.equals("/runtime/terminal/account")||path.equals("/runtime/containers")||path.equals("/runtime/metrics")||path.equals("/runtime/kubernetes"))?"execute":(operation.equals("resource")||operation.equals("api")&&(method.equals("GET")||path.matches("/agents(?:/[1-9][0-9]*(?:/rotate)?)?")||path.startsWith("/github")||path.equals("/link-preview")||path.equals("/access")))?"read":"write";
   if(!CanvasGroupPermissions.allows(document,user,capability))throw fail(HttpStatus.FORBIDDEN,"Canvas permission denied");
   if(operation.equals("upload_begin"))return begin(scope,id,uid,path,request);
   if(operation.equals("upload_chunk")||operation.equals("upload_finish")||operation.equals("upload_cancel")){
@@ -143,6 +143,10 @@ public class CanvasSocketServiceController {
    if(scope==DocumentScope.CANVAS&&path.equals("/runtime/kubernetes")&&method.equals("POST")){
     if(runtimeController==null)throw fail(HttpStatus.SERVICE_UNAVAILABLE,"Runtime service unavailable");
     return runtimeController.kubernetes(id,json.treeToValue(body,com.endpoint.frelog.domain.canvas.service.KubernetesDeployments.Request.class),user).getBody();
+   }
+   if(scope==DocumentScope.CANVAS&&path.equals("/runtime/metrics")){
+    if(runtimeController==null)throw fail(HttpStatus.SERVICE_UNAVAILABLE,"Runtime service unavailable");
+    return runtimeController.metrics(id,json.treeToValue(body,com.endpoint.frelog.domain.canvas.controller.CanvasRuntimeController.MetricsRequest.class),user).getBody();
    }
    if(scope==DocumentScope.CANVAS&&path.equals("/runtime/containers")){
     if(runtimeController==null)throw fail(HttpStatus.SERVICE_UNAVAILABLE,"Runtime service unavailable");

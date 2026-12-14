@@ -169,6 +169,18 @@ class CanvasSocketServiceControllerTest {
   assertEquals("start",sent.getValue().operation());assertEquals("box",sent.getValue().objectId());assertEquals(List.of("A=1"),sent.getValue().env());assertEquals("python:3.12",sent.getValue().image().get("reference"));
  }
 
+ @Test void vmMetricsOverSocketNeedExecute()throws Exception{
+  var c=controller(false);var doc=canvases.getCanvasItemDocument(1,null,"socket-service-access");
+  var runtime=mock(CanvasRuntimeController.class);c.setRuntimeController(runtime);
+  var request=json.readTree("{\"canvasId\":1,\"userId\":2,\"request\":{\"operation\":\"api\",\"method\":\"POST\",\"path\":\"/runtime/metrics\",\"body\":{\"since\":1700000000000,\"detail\":false}}}");
+  assertEquals(403,assertThrows(ResponseStatusException.class,()->c.exchange(TOKEN,request)).getStatusCode().value());verifyNoInteractions(runtime);
+  doc.setGroupPermissions(Map.of("team",Map.of("read",true,"write",false,"execute",true)));
+  when(runtime.metrics(eq(1),any(),any())).thenReturn(org.springframework.http.ResponseEntity.ok(Map.of("vm","running")));
+  assertEquals("running",((Map<?,?>)c.exchange(TOKEN,request)).get("vm"));
+  var sent=org.mockito.ArgumentCaptor.forClass(CanvasRuntimeController.MetricsRequest.class);verify(runtime).metrics(eq(1),sent.capture(),any());
+  assertEquals(1700000000000L,sent.getValue().since());assertEquals(false,sent.getValue().detail());
+ }
+
  @Test void kubernetesUsesObjectControllerAndPreservesVersion() throws Exception {
   var c=controller(false);
   var doc=canvases.getCanvasItemDocument(1,null,"socket-service-access");

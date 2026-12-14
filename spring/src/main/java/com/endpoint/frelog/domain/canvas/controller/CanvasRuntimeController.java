@@ -216,6 +216,18 @@ public class CanvasRuntimeController {
 
     private static final java.util.Set<String> NETWORK_OBJECT_ROLES = java.util.Set.of("network-switch", "network-router", "network-lb", "network-acl", "container");
 
+/** VM resource monitor: since is the last sample time the client holds (ms), detail adds per-resource tables. */
+    public record MetricsRequest(Long since, Boolean detail, String passwordGrant) {}
+
+    @PostMapping("/{canvasId}/runtime/metrics")
+    public ResponseEntity<Map<String,Object>> metrics(@PathVariable Integer canvasId,
+            @RequestBody MetricsRequest request, @AuthenticationPrincipal CustomUserDetails user) {
+        // Process names and usage of everyone's work in the VM: for members who may run code in it.
+        authorize(canvasId, request.passwordGrant(), user, "execute");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(runtime.metrics(canvasId, request.since(), request.detail()));
+    }
+
     @PostMapping("/{canvasId}/runtime/kubernetes")
     public ResponseEntity<Map<String,Object>> kubernetes(@PathVariable Integer canvasId,
             @RequestBody KubernetesDeployments.Request request, @AuthenticationPrincipal CustomUserDetails user) {

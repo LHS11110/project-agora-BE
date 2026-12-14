@@ -386,6 +386,16 @@ Network functions (NFV) for containers are drawn as `network-switch`, `network-r
 
 Errors: `INVALID_INPUT_VALUE` with the guest's message for invalid requests (for example an image in use, or a stopped container for exec); `RUNTIME_VM_UNAVAILABLE` when the guest has no container engine (or no network tools: `CONTAINER_NETWORK_MISSING`) yet, needs an agent upgrade, or is unreachable. Object state is mirrored into the items as `containerState` / `imageState` / `networkState` (history off; members with execute but not write may write only these), so every participant and the GPU capture of the object see it.
 
+### VM 리소스 모니터 (`POST /api/canvases/{canvasId}/runtime/metrics`)
+
+Body `{since?, detail?, passwordGrant?}`; canvas **execute** permission (it shows process names of every member's work in the VM). Over the canvas socket it is the service path `/runtime/metrics` (execute-gated in the Wall broker and in `CanvasSocketServiceController`). It never boots a stopped VM and never counts as use of the VM (the idle stop still happens).
+
+- `since`: newest sample time (ms) the client already has; only later samples are returned. `detail` (default `true`): add per-resource tables.
+- Response `{vm:"running"|"stopped", host, guest?, guestError?}`.
+  - `host` (from the host, always): `sampledAt`, `template{key,label,vcpus,memoryMiB,workerMemoryMiB,pids}`, `diskGiB`, `image{size,allocated}`; while running also `runningSeconds`, `cgroup` (the VM unit's `usage_usec`, `throttled_usec`, `nr_periods`, `nr_throttled`, `memory.current/peak/max`, `pids.current`, `rbytes/wbytes/rios/wios`) and `devices` (Cloud Hypervisor `vm.counters`: per disk `read_bytes/write_bytes/read_ops/write_ops`, per NIC `rx_bytes/tx_bytes/rx_frames/tx_frames`). Counters are cumulative; the client derives rates between polls.
+  - `guest` (guest agent, VSOCK port 5005, sampled every 2 s, 450 samples = 15 min): `{interval, capacity, now, series:{t,cpu,user,system,iowait,steal,memUsed,memCache,memAvailable,swapUsed,diskRead,diskWrite,diskReadOps,diskWriteOps,netRx,netTx,load1,psiCpu,psiMemory,psiIo}, detail?}`. `detail` holds `uptime`, `kernel`, `cpu` (per-core %, load, context switches, interrupts, forks), `memory` (meminfo breakdown), `pressure` (PSI), `filesystems`, `disks` (rates, util %, await), `interfaces` (addresses, rates, totals, errors), `tcp`, `workloads` (code / terminal / containers cgroups: CPU %, limits, memory, pids, I/O), `terminals`, `containers` (per container object), `processes` (top 15 by CPU and by memory; names only, never command lines).
+  - `guestError`: `METRICS_AGENT_UPGRADE_REQUIRED` (the running VM has an older guest agent: host metrics only, until it restarts), `METRICS_GUEST_UNAVAILABLE` (booting or not answering).
+
 ### 공유 값 객체와 미디어 상태
 
 객체 `kind: "value"`는 계산이나 코드 실행 없이 값을 공유합니다. `valueType`은 `real`(실수), `integer`, `button`(0/1), `select`(선택지 인덱스), `text`입니다. `valueNumber`, `valueText`, `valueMin`, `valueMax`, `valueStep`, `valueOptions`, `title`을 기존 객체 변경 API/브로커 operations의 patch로 저장합니다. 범위는 min < max, step > 0이며 숫자 값은 범위 안에 있어야 합니다. 정수 필드는 정수여야 합니다. 선택지는 1~32개이고 인덱스는 유효 범위 안이어야 합니다. 일반 객체와 동일한 그룹 읽기·쓰기 권한을 적용합니다.

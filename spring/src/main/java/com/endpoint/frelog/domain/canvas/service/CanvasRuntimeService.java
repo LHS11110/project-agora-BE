@@ -322,6 +322,17 @@ public class CanvasRuntimeService {
         return exchange(Map.of("canvasId", canvasId, "action", "container", "request", request));
     }
 
+/** Live resource use of a canvas VM; the manager never boots a stopped VM for it. */
+    public Map<String, Object> metrics(Integer canvasId, Long since, Boolean detail) {
+        var request = new java.util.LinkedHashMap<String, Object>();
+        if (since != null) {
+            if (since < 0 || since > 9_007_199_254_740_991L) throw invalidContainer("모니터링 기준 시각을 확인하세요.");
+            request.put("since", since);
+        }
+        request.put("detail", !Boolean.FALSE.equals(detail));
+        return exchange(Map.of("canvasId", canvasId, "action", "metrics", "request", request));
+    }
+
     private static CustomException invalidContainer(String message) {
         return new CustomException(ErrorCode.INVALID_INPUT_VALUE, message);
     }

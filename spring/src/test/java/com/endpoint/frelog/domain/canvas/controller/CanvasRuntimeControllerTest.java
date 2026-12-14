@@ -330,6 +330,20 @@ class CanvasRuntimeControllerTest {
         verify(runtime,times(2)).container(any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any());
     }
 
+    @Test void vmMetricsNeedExecuteOnTheCanvas() {
+        var doc=new CanvasDocument();doc.setCanvasId(12);doc.setAdminUserId(99L);
+        doc.setInnerGroup(Map.of("runners",java.util.List.of(7L)));
+        doc.setGroupPermissions(Map.of("runners",Map.of("read",true,"execute",true,"write",false)));
+        doc.setItems(Map.of());
+        when(user.getUserId()).thenReturn(7L);when(canvases.getCanvasDocument(12,user)).thenReturn(doc);
+        when(runtime.metrics(12,5L,false)).thenReturn(Map.of("vm","stopped"));
+        assertEquals("stopped",controller.metrics(12,new CanvasRuntimeController.MetricsRequest(5L,false,null),user).getBody().get("vm"));
+        doc.setGroupPermissions(Map.of("runners",Map.of("read",true,"execute",false,"write",true)));
+        clearInvocations(runtime);
+        assertThrows(CustomException.class,()->controller.metrics(12,new CanvasRuntimeController.MetricsRequest(null,true,null),user));
+        verifyNoInteractions(runtime);
+    }
+
     @Test void kubernetesChecksWriteAndExecuteOnTheSameObjectGroup() {
         var doc=new CanvasDocument();
         doc.setVisibility("public"); doc.setInitGroup("public");

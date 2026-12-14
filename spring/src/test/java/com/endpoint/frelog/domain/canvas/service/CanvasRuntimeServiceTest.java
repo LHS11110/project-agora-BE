@@ -91,6 +91,7 @@ class CanvasRuntimeServiceTest {
         assertThrows(CustomException.class,()->offline.container(1,"network_apply",null,null,null,null,null,null,null,Map.of("switches",java.util.List.of(Map.of("id","a","name","x".repeat(160000)))),null,null));
         assertThrows(CustomException.class,()->offline.container(1,"network_apply",null,null,null,null,null,null,null,Map.of(),-1L,null));
         assertThrows(CustomException.class,()->offline.container(1,"network_status","a b",null,null,null,null,null,null,null,null,null));
+        assertThrows(CustomException.class,()->offline.metrics(1,-1L,true));
         assertEquals(Map.of("sw","network-switch","box","container"),CanvasRuntimeService.topologyObjects(Map.of("switches",java.util.List.of(Map.of("id","sw")),"containers",java.util.List.of(Map.of("id","box")))));
         Path socket=directory.resolve("container.sock");
         try (ServerSocketChannel server=ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
