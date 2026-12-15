@@ -20,7 +20,9 @@ class CanvasBotServiceTest {
  }
  @Test void credentialsAreHashedCanvasScopedAndRevocable(){
   var created=create();assertTrue(created.token().matches("agora_bot_9\\.[A-Za-z0-9_-]{43}"));User bot=users.findById(9L).orElseThrow();assertFalse(bot.getPasswordHash().contains(created.token().split("\\.")[1]));
-  var identity=service.authenticate(created.token());assertNotNull(identity);assertEquals(12,identity.canvasId());assertTrue(service.allowed(identity,"POST","/api/canvases/12/access"));
+  var identity=service.authenticate(created.token());assertNotNull(identity);assertEquals(12,identity.canvasId());assertFalse(service.allowed(identity,"POST","/api/canvases/12/access"));
+  canvases.getCanvasDocument(12,identity.user()).setInnerGroup(Map.of("admin-group",List.of(1L,9L)));
+  assertTrue(service.allowed(identity,"POST","/api/canvases/12/access"));
   for(String path:List.of("/api/canvases/13/access","/api/canvases/12/bots","/api/auth/login","/api/users"))assertFalse(service.allowed(identity,"POST",path));
   service.revoke(12,9L,new CustomUserDetails(owner));assertNull(service.authenticate(created.token()));assertNull(bot.getPasswordHash());
  }

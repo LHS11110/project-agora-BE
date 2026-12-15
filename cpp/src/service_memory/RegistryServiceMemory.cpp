@@ -309,7 +309,7 @@ bool RegistryServiceMemory::updateCanvasUncached(SpaceScope scope, int canvasId,
     return scalar(storage_->query(sql)) == 1;
 }
 
-// Zero denotes a human, -1 a bot, positive IDs identify an agent creator.
+// Zero denotes a human. Both types of service account are bound to their creator.
 int RegistryServiceMemory::canvasServiceCreator(int canvas,int user) {
     SqlCommand sql("SELECT oauth_provider, oauth_id FROM users WHERE user_id=@user AND status='ACTIVE';");
     sql.addInt("@user",user);
@@ -321,7 +321,6 @@ int RegistryServiceMemory::canvasServiceCreator(int canvas,int user) {
     const auto binding=cell(*row,1).value_or("");
     const auto prefix=std::to_string(canvas)+":";
     if(binding.find(prefix)!=0)throw std::invalid_argument("CANVAS_ACCESS_UNAUTHORIZED");
-    if(provider=="agora-bot")return -1;
     auto creator=number<int>(binding.substr(prefix.size(),binding.find(':',prefix.size())-prefix.size()));
     if(!creator||*creator<=0)throw std::invalid_argument("CANVAS_ACCESS_UNAUTHORIZED");
     return *creator;

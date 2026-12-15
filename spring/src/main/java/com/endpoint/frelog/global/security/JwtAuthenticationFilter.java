@@ -42,6 +42,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
         String token = resolveToken(request);
+        com.endpoint.frelog.domain.canvas.bot.CanvasBotService.Identity service = null;
 
         if (token != null && com.endpoint.frelog.domain.canvas.bot.CanvasBotService.serviceToken(token)) {
             var identity = bots == null ? null : bots.authenticate(token);
@@ -49,9 +50,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 SecurityContextHolder.clearContext();response.setStatus(identity==null?401:403);response.setContentType(MediaType.APPLICATION_JSON_VALUE);response.setCharacterEncoding("UTF-8");
                 response.getWriter().write("{\"code\":\"BOT_ACCESS_DENIED\",\"message\":\"봇 인증 또는 캔버스 접근 권한을 확인하세요.\"}");return;
             }
-            var auth = new UsernamePasswordAuthenticationToken(identity.user(),null,identity.user().getAuthorities());
-            auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));SecurityContextHolder.getContext().setAuthentication(auth);
-            filterChain.doFilter(request,response);return;
+            service = identity;
+            token = request.getHeader("X-Agora-User-Token");
+            if (!StringUtils.hasText(token)) {
+                response.setStatus(401);
+                return;
+            }
         }
         if (StringUtils.hasText(token) && tokenProvider.validateToken(token)) {
             if (!tokenProvider.isUserAccessToken(token)) {
@@ -115,6 +119,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 response.setStatus(401);response.setContentType(MediaType.APPLICATION_JSON_VALUE);response.setCharacterEncoding("UTF-8");response.getWriter().write("{\"code\":\"MFA_REQUIRED\",\"message\":\"MFA 인증을 위해 다시 로그인해주세요.\"}");return;
             }
             if (userDetails.isEnabled() && userDetails.isAccountNonLocked()) {
+                if (service != null) {
+                    if (!(userDetails instanceof CustomUserDetails owner)
+                            || !service.belongsTo(owner.getUserId())) {
+                        response.setStatus(403);
+                        return;
+                    }
+                    userDetails = service.user();
+                }
                 UsernamePasswordAuthenticationToken authentication =
                         new UsernamePasswordAuthenticationToken(userDetails, null, userDetails.getAuthorities());
                 authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
@@ -122,6 +134,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             }
         }
 
+        if (service != null && (SecurityContextHolder.getContext().getAuthentication() == null
+                || SecurityContextHolder.getContext().getAuthentication().getPrincipal() != service.user())) {
+            response.setStatus(401);
+            return;
+        }
         filterChain.doFilter(request, response);
     }
 

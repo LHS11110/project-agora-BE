@@ -22,7 +22,11 @@ public class CanvasBotService {
     public CanvasBotService(UserRepository users,CanvasService canvases){this.users=users;this.canvases=canvases;}
     public record Bot(Long user_id,String nickname,Integer tag_number,Integer canvas_id,boolean active) {}
     public record Created(Bot bot,String token) {}
-    public record Identity(CustomUserDetails user,int canvasId) {}
+    public record Identity(CustomUserDetails user,int canvasId) {
+        public boolean belongsTo(long owner) {
+            return user.getUser().getOauthId().startsWith(canvasId + ":" + owner + ":");
+        }
+    }
     public static final String AGENT="agora-agent", AGENT_PREFIX="agora_agent_";
     public static boolean isBot(User user){return user!=null&&(PROVIDER.equals(user.getOauthProvider())||AGENT.equals(user.getOauthProvider()));}
     public static boolean serviceToken(String token){return token!=null&&(token.startsWith(PREFIX)||token.startsWith(AGENT_PREFIX));}
@@ -58,7 +62,7 @@ public class CanvasBotService {
         disable(agentTarget(id,uid,caller));
     }
     @Transactional public Created rotateAgent(int id,long uid,CustomUserDetails caller){
-        return renew(agentTarget(id,uid,caller),AGENT_PREFIX);
+        return renew(agentTarget(id,uid,caller),AGENT_PREFIX,caller);
     }
     private static String hash(String secret){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(secret.getBytes(StandardCharsets.UTF_8)));}catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
     private String secret(){byte[] bytes=new byte[32];random.nextBytes(bytes);return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);}
@@ -97,8 +101,11 @@ public class CanvasBotService {
     private void closeSockets(long botId){if(revocations!=null)revocations.user(botId);}
     @Transactional public void revoke(int canvasId,long botId,CustomUserDetails caller){manager(canvasId,caller);disable(botTarget(canvasId,botId));}
     private void disable(User user){long botId=user.getUserId();user.setStatus(UserStatus.SUSPENDED);user.setPasswordHash(null);users.save(user);closeSockets(botId);}
-    @Transactional public Created rotate(int canvasId,long botId,CustomUserDetails caller){manager(canvasId,caller);return renew(botTarget(canvasId,botId),PREFIX);}
-    private Created renew(User user,String prefix){long botId=user.getUserId();if(!user.isActive())throw new CustomException(ErrorCode.BAD_REQUEST,"폐기된 봇은 다시 활성화할 수 없습니다.");String raw=secret();user.setPasswordHash("bot-sha256:"+hash(raw));users.save(user);closeSockets(botId);return new Created(view(user),prefix+botId+"."+raw);}
+    @Transactional public Created rotate(int canvasId,long botId,CustomUserDetails caller){manager(canvasId,caller);return renew(botTarget(canvasId,botId),PREFIX,caller);}
+    private Created renew(User user,String prefix,CustomUserDetails caller){
+        if(!new Identity(new CustomUserDetails(user),canvasId(user)).belongsTo(caller.getUserId()))
+            throw new CustomException(ErrorCode.ACCESS_DENIED);
+        long botId=user.getUserId();if(!user.isActive())throw new CustomException(ErrorCode.BAD_REQUEST,"폐기된 봇은 다시 활성화할 수 없습니다.");String raw=secret();user.setPasswordHash("bot-sha256:"+hash(raw));users.save(user);closeSockets(botId);return new Created(view(user),prefix+botId+"."+raw);}
     @Transactional(readOnly=true) public Identity authenticate(String token){
         try{
             if(token==null||!token.matches("agora_(bot|agent)_[0-9]{1,10}\\.[A-Za-z0-9_-]{43}"))return null;
@@ -117,7 +124,7 @@ public class CanvasBotService {
         boolean route=(method.equals("GET")&&(path.equals(root)||path.equals(root+"/settings")||path.equals(root+"/preview")||path.equals(root+"/image")||path.equals(root+"/runtime/settings")||path.startsWith(root+"/resources/")))
             ||(method.equals("POST")&&(path.equals(root+"/access")||path.equals(root+"/runtime/terminal/ticket")||path.equals(root+"/runtime/terminal")||path.equals(root+"/runtime/notebook")||path.equals(root+"/runtime/execute")||path.equals(root+"/runtime/build")||path.equals(root+"/runtime/reset")));
         if(!route)return false;
-        try{var doc=canvases.getCanvasDocument(bot.canvasId(),bot.user());if(AGENT.equals(bot.user().getUser().getOauthProvider())){
+        try{var doc=canvases.getCanvasDocument(bot.canvasId(),bot.user());{
                 long creator=Long.parseLong(bot.user().getUser().getOauthId().split(":")[1]);
                 if(doc.getPeople()==null||!doc.getPeople().contains(creator))return false;
                 boolean assigned=false;

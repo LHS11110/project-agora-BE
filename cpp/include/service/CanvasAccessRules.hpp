@@ -66,8 +66,8 @@ inline void checkServiceMembership(const nlohmann::json& doc,int user,int creato
     if(!creator)return;
     if(!canvasHasMember(doc,user)||!doc.contains("inner-group")||!doc["inner-group"].is_object())
         throw std::invalid_argument("CANVAS_ACCESS_UNAUTHORIZED");
-    if(creator>0&&!canvasHasMember(doc,creator))throw std::invalid_argument("CANVAS_ACCESS_UNAUTHORIZED");
-    const bool privileged=creator<0||groupsForUser(doc,creator).second||doc.value("admin-user-id",0)==creator;
+    if(creator<1||!canvasHasMember(doc,creator))throw std::invalid_argument("CANVAS_ACCESS_UNAUTHORIZED");
+    const bool privileged=groupsForUser(doc,creator).second;
     bool assigned=false;
     for(const auto& group:doc["inner-group"].items()){
         const auto& ids=group.value();
