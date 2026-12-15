@@ -250,12 +250,13 @@ public class CanvasRuntimeController {
         CanvasDocument doc;
         switch (operation) {
             case "status" -> doc = authorize(canvasId, request.passwordGrant(), user, "execute");
+            case "prune" -> doc = authorizeItems(canvasId, request.passwordGrant(), user, boundedContainers(request.containers()));
             case "image_prepare", "image_remove" -> doc = authorizeRuntimeObject(canvasId, request.objectId(), request.passwordGrant(), user, "container-image");
             case "start", "stop", "remove", "logs", "exec" -> doc = authorizeRuntimeObject(canvasId, request.objectId(), request.passwordGrant(), user, "container");
             case "network_apply" -> doc = authorizeRuntimeObjects(canvasId, CanvasRuntimeService.topologyObjects(request.topology()), request.passwordGrant(), user);
             case "network_status" -> {
-                doc = authorize(canvasId, request.passwordGrant(), user, "execute");
                 String id = request.objectId();
+                doc = authorize(canvasId, request.passwordGrant(), user, "execute", id);
                 Object raw = id == null ? null : doc.getItems().get(id);
                 String role = raw instanceof Map<?,?> item ? String.valueOf(item.get("runtimeRole")) : "";
                 if (!NETWORK_OBJECT_ROLES.contains(role)) throw new CustomException(ErrorCode.ACCESS_DENIED, "실행 객체가 없거나 접근할 수 없습니다.");
@@ -271,7 +272,18 @@ public class CanvasRuntimeController {
             throw new CustomException(ErrorCode.ACCESS_DENIED, "실행 환경을 변경할 권한이 없습니다.");
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(runtime.container(canvasId, operation,
                 request.objectId(), request.image(), request.command(), request.env(), request.tail(),
-                request.containers(), request.images(), request.topology(), request.basis(), request.network()));
+                // Only what the canvas itself no longer has: a client may not see every object.
+                "prune".equals(operation) ? deletedObjects(doc, request.containers()) : request.containers(), request.images(), request.topology(), request.basis(), request.network()));
+    }
+
+    private static java.util.List<String> boundedContainers(java.util.List<String> ids) {
+        if (ids == null || ids.isEmpty() || ids.size() > 200 || ids.stream().anyMatch(id -> id == null || id.isBlank() || id.length() > 128))
+            throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "컨테이너 객체를 확인하세요.");
+        return ids;
+    }
+
+    private static java.util.List<String> deletedObjects(CanvasDocument doc, java.util.List<String> ids) {
+        return ids.stream().distinct().filter(id -> !doc.getItems().containsKey(id)).toList();
     }
 
     public CanvasDocument authorizeTerminal(Integer canvasId, String objectId, String passwordGrant, CustomUserDetails user) {
@@ -321,7 +333,7 @@ public class CanvasRuntimeController {
 
     /** Execute permission on several runtime objects at once, each with the role it is used as. */
     private CanvasDocument authorizeRuntimeObjects(Integer canvasId, Map<String,String> roles, String passwordGrant, CustomUserDetails user) {
-        CanvasDocument doc = authorize(canvasId, passwordGrant, user, "execute");
+        CanvasDocument doc = authorizeItems(canvasId, passwordGrant, user, java.util.List.copyOf(roles.keySet()));
         if (roles.isEmpty() || CanvasGroupPermissions.admin(doc, user.getUserId())) {
             for (var entry : roles.entrySet()) requireRole(doc, entry.getKey(), entry.getValue());
             return doc;
@@ -352,6 +364,10 @@ public class CanvasRuntimeController {
         return authorize(DocumentScope.CANVAS,canvasId,passwordGrant,user,capability,null);
     }
 
+    private CanvasDocument authorizeItems(Integer canvasId, String passwordGrant, CustomUserDetails user, java.util.List<String> itemIds) {
+        return allowed(canvases.getCanvasItemsDocument(canvasId, user, itemIds), DocumentScope.CANVAS, canvasId, passwordGrant, user, "execute");
+    }
+
     private static long revision(CanvasDocument document) {
         return document.getSettingsRevision() == null ? 0L : document.getSettingsRevision();
     }
@@ -364,6 +380,10 @@ public class CanvasRuntimeController {
         CanvasDocument doc = scope == DocumentScope.CANVAS
                 ? (itemId == null ? canvases.getCanvasDocument(spaceId, user) : canvases.getCanvasItemDocument(spaceId, user, itemId))
                 : canvases.getItemDocument(scope, spaceId, user, itemId);
+        return allowed(doc, scope, spaceId, passwordGrant, user, capability);
+    }
+
+    private CanvasDocument allowed(CanvasDocument doc, DocumentScope scope, Integer spaceId, String passwordGrant, CustomUserDetails user, String capability) {
         boolean allowed="manage_runtime".equals(capability)
                 ? CanvasGroupPermissions.allows(doc,user,"write")&&CanvasGroupPermissions.allows(doc,user,"execute")
                 : CanvasGroupPermissions.allows(doc,user,capability);

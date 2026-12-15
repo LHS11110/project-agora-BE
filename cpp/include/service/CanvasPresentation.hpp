@@ -14,6 +14,10 @@ inline void validate(const Json& item){
  for(const auto* key:{"animationPriority","frameOrder","frameLinkPriority"})if(item.contains(key)&&!number(item,key,0,std::string(key)=="frameOrder"?1000000:9999,true))invalid();
  if(item.contains("frameId")&&(!text(item,"frameId",128)||item["frameId"]==""||item.value("kind","")=="frame"))invalid();
  if(item.value("kind","")=="frame"&&(!text(item,"title",800)||!text(item,"text",16000)||!number(item,"frameOrder",0,1000000,true)||(item.contains("rotation")&&item["rotation"]!=0)))invalid();
+ // What a frame does: any of these once each, or nothing. Absent: presentation only.
+ if(item.contains("frameRoles")){const auto& roles=item["frameRoles"];static const std::unordered_set<std::string> known={"presentation","containers","objects"};std::unordered_set<std::string> seen;
+  if(item.value("kind","")!="frame"||!roles.is_array())invalid();
+  for(const auto& role:roles)if(!role.is_string()||!known.count(role.get<std::string>())||!seen.insert(role.get<std::string>()).second)invalid();}
  if(item.contains("portfolioCursor")){const auto& c=item["portfolioCursor"];if(item.value("kind","")!="portfolio"||!c.is_object()||c.size()!=5||!text(c,"runId",128)||c["runId"]==""||!text(c,"previousRunId",128)||!text(c,"frameId",128)||c["frameId"]==""||!number(c,"step",0,10000,true)||!number(c,"startedAt",0,8640000000000000.0,true))invalid();}
 if(item.contains("animation"))animation(item["animation"]);if(item.contains("animationPlayback")){const auto& p=item["animationPlayback"];if(!p.is_object()||p.size()!=4||!text(p,"runId",128)||p["runId"]==""||!text(p,"action",8)||(p["action"]!="play"&&p["action"]!="stop")||!number(p,"startedAt",0,8640000000000000.0,true)||!p.contains("config"))invalid();animation(p["config"]);}
  if(item.value("kind","")!="portfolio")return;if(!text(item,"title",800)||!text(item,"portfolioDescription",16000)||!item.contains("portfolioPages")||!item["portfolioPages"].is_array()||item["portfolioPages"].size()>100)invalid();std::unordered_set<std::string> pages;

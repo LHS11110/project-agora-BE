@@ -307,6 +307,11 @@ public class CanvasRuntimeService {
             }
             case "network_status" -> request.put("object", containerId(objectId));
             case "stop", "remove" -> request.put("container", containerId(objectId));
+            // Containers whose objects were deleted; the caller has checked that they are gone.
+            case "prune" -> {
+                if (containers == null || containers.isEmpty()) return Map.of("stopped", java.util.List.of());
+                request.put("containers", boundedIds(containers));
+            }
             case "logs" -> {
                 request.put("container", containerId(objectId));
                 int lines = tail == null ? 200 : tail;
@@ -376,7 +381,7 @@ public class CanvasRuntimeService {
             case "CONTAINER_ENGINE_MISSING" -> new CustomException(ErrorCode.RUNTIME_VM_UNAVAILABLE,
                     "이 캔버스 VM에는 컨테이너 엔진이 아직 없습니다. 운영자가 게스트 이미지를 업그레이드해야 합니다.");
             case "CONTAINER_AGENT_UPGRADE_REQUIRED" -> new CustomException(ErrorCode.RUNTIME_VM_UNAVAILABLE,
-                    "실행 중인 캔버스 VM이 이전 버전입니다. VM이 유휴 종료된 뒤(최대 15분) 다시 시도해주세요.");
+                    "실행 중인 캔버스 VM이 이전 버전입니다. VM이 종료된 뒤 다시 시도해주세요. 종료 시점은 실행 환경 설정의 VM 유지 시간을 따릅니다.");
             default -> new CustomException(ErrorCode.RUNTIME_VM_UNAVAILABLE,
                     detail == null ? "컨테이너 엔진을 사용할 수 없습니다." : "컨테이너 엔진 오류: " + detail);
         };

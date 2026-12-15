@@ -219,6 +219,15 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             || !queryCanAccess(*item, groups, admin)) throw std::invalid_argument("VOICE_CHANNEL_DENIED");
         return envelope(route, {{"type", "voice_channel_access"}, {"ok", true}, {"channel", channel}});
     }
+    // Internal room heartbeat. The public socket never accepts ide_vm_lease.
+    if (type == "ide_vm_lease") {
+        if (groups.empty() && !admin) throw std::invalid_argument("CANVAS_READ_DENIED");
+        const auto result = RuntimeKernelClient(runtime_socket_).request({
+            {"canvasId", runtimeTargetId(scope, id)}, {"action", "ide_lease"},
+            {"open", event.at("open").get<bool>()}, {"staged", event.at("staged").get<bool>()}
+        });
+        return envelope(route, {{"type", "ide_vm_lease_result"}, {"ok", !result.contains("error")}});
+    }
     if (type == "workspace_files") {
         agora::workspace::validate(event);
         const auto operation = event["operation"].get<std::string>();
@@ -251,7 +260,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             const auto management=event.value("management",Json::object());
             if(!management.is_object())throw std::invalid_argument("RUNTIME_REQUEST_INVALID");
             const auto operation=management.value("action",std::string());
-            const std::unordered_set<std::string> allowed={"settings_get","settings_set","resources_set","disk_set","java_dependencies","reset"};
+            const std::unordered_set<std::string> allowed={"settings_get","settings_set","resources_set","disk_set","lifetime_set","java_dependencies","reset"};
             if(!allowed.count(operation))throw std::invalid_argument("RUNTIME_REQUEST_INVALID");
             if(!admin&&(operation=="settings_get"?groups.empty():(write_groups.empty()||execute_groups.empty())))throw std::invalid_argument("RUNTIME_EXECUTION_DENIED");
             Json payload=management;payload["canvasId"]=runtimeTargetId(scope, id);

@@ -111,6 +111,25 @@ class CanvasRedisDocumentReaderFailoverTest {
     }
 
     @Test
+    void namedItemsComeWithTheMetadataAndMissingOnesAreAbsent() throws Exception {
+        var mapper = new ObjectMapper();
+        try (var cluster = new FakeSentinelCluster(mapper)) {
+            cluster.start();
+            cluster.nodeA.canvasJson = "{\"canvas-name\":\"primary-a\",\"items\":{\"sw\":{\"kind\":\"shape\",\"runtimeRole\":\"network-switch\",\"text\":\"x\"},"
+                    + "\"box\":{\"kind\":\"shape\",\"runtimeRole\":\"container\"},\"other\":{\"kind\":\"note\"}}}";
+            var reader = new CanvasRedisDocumentReader(mapper, "", "test-password",
+                    "127.0.0.1:" + cluster.sentinelPort(), "agora-master", SENTINEL_USER, SENTINEL_PASSWORD,
+                    false, "", logService);
+            var info = new CanvasInfo(42);
+            var doc = reader.readItems(com.endpoint.frelog.domain.canvas.dto.DocumentScope.CANVAS, info, java.util.List.of("sw", "box", "gone"));
+            assertThat(doc.getItems()).containsOnlyKeys("sw", "box");
+            assertThat(doc.getItems().get("sw")).isEqualTo(java.util.Map.of("kind", "shape", "runtimeRole", "network-switch"));
+            assertThat(reader.read(info, "box").getItems()).containsOnlyKeys("box");
+            assertThat(reader.read(info).getItems()).isEmpty();
+        }
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "AGORA_REDIS_TLS_SMOKE", matches = "true")
     void queriesEveryConfiguredSentinelAndVerifiesThePrimaryOverTls() throws Exception {
         String sentinelAddresses = System.getenv("REDIS_SENTINELS");
@@ -288,7 +307,7 @@ class CanvasRedisDocumentReaderFailoverTest {
 
     private static final class FakeRedisNode extends FakeRespServer {
         private final String canvasName;
-        private final String canvasJson;
+        private String canvasJson;
         private final ObjectMapper mapper;
         private volatile int lastReplyBytes;
 
@@ -319,9 +338,12 @@ class CanvasRedisDocumentReaderFailoverTest {
                             var source = mapper.readTree(canvasJson);
                             var projection = mapper.createObjectNode();
                             for (String path : command.subList(2, command.size())) {
-                                String field = mapper.readValue(path.substring(2, path.length() - 1), String.class);
+                                // $["a"]["b"]: one bracketed JSON string per level.
+                                var found = source;
+                                for (String part : path.substring(2, path.length() - 1).split("\\]\\["))
+                                    found = found.path(mapper.readValue(part, String.class));
                                 var values = projection.putArray(path);
-                                if (source.has(field)) values.add(source.get(field));
+                                if (!found.isMissingNode()) values.add(found);
                             }
                             reply = mapper.writeValueAsString(projection);
                         }

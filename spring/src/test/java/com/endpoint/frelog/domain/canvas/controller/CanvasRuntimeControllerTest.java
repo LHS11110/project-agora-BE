@@ -291,8 +291,14 @@ class CanvasRuntimeControllerTest {
         assertThrows(CustomException.class,()->controller.containers(12,new CanvasRuntimeController.ContainerRequest("image_remove","img",image,null,null,null,null,null,null),user));
         assertThrows(CustomException.class,()->controller.containers(12,new CanvasRuntimeController.ContainerRequest("privileged","box",null,null,null,null,null,null,null),user));
         verify(runtime,times(1)).container(any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any());
+        // Only containers the canvas no longer has are stopped, whatever the client says.
+        var prune=new CanvasRuntimeController.ContainerRequest("prune",null,null,null,null,null,java.util.List.of("box","gone"),null,null);
+        when(canvases.getCanvasItemsDocument(12,user,java.util.List.of("box","gone"))).thenReturn(doc);
+        when(runtime.container(12,"prune",null,null,null,null,null,java.util.List.of("gone"),null,null,null,null)).thenReturn(Map.of("stopped",java.util.List.of("gone")));
+        assertNotNull(controller.containers(12,prune,user).getBody().get("stopped"));
         doc.setGroupPermissions(Map.of("readers",Map.of("read",true,"execute",false,"write",true)));
         clearInvocations(runtime);
+        assertThrows(CustomException.class,()->controller.containers(12,prune,user));
         assertThrows(CustomException.class,()->controller.containers(12,start,user));
         assertThrows(CustomException.class,()->controller.containers(12,new CanvasRuntimeController.ContainerRequest("status",null,null,null,null,null,java.util.List.of("box"),null,null),user));
         verifyNoInteractions(runtime);
@@ -309,7 +315,10 @@ class CanvasRuntimeControllerTest {
         items.put("box",Map.of("kind","shape","runtimeRole","container","permission",java.util.List.of("runners")));
         items.put("theirs",Map.of("kind","shape","runtimeRole","network-router","permission",java.util.List.of("others")));
         doc.setItems(items);
-        when(user.getUserId()).thenReturn(7L);when(canvases.getCanvasDocument(12,user)).thenReturn(doc);when(canvases.getCanvasItemDocument(eq(12),eq(user),anyString())).thenReturn(doc);
+        when(user.getUserId()).thenReturn(7L);when(canvases.getCanvasItemDocument(eq(12),eq(user),anyString())).thenReturn(doc);
+        // An open canvas is read without its items unless they are named.
+        var metadata=new CanvasDocument();metadata.setCanvasId(12);metadata.setAdminUserId(99L);metadata.setInnerGroup(doc.getInnerGroup());metadata.setGroupPermissions(doc.getGroupPermissions());
+        lenient().when(canvases.getCanvasDocument(12,user)).thenReturn(metadata);when(canvases.getCanvasItemsDocument(eq(12),eq(user),any())).thenReturn(doc);
         Map<String,Object> topology=Map.of("switches",java.util.List.of(Map.of("id","sw")),"balancers",java.util.List.of(Map.of("id","lb")),
                 "containers",java.util.List.of(Map.of("id","box")),"links",java.util.List.of(Map.of("node","box","switch","sw")));
         var apply=new CanvasRuntimeController.ContainerRequest("network_apply",null,null,null,null,null,null,null,null,topology,5L,null);

@@ -84,6 +84,11 @@ public class CanvasRedisDocumentReader {
     public CanvasDocument read(DocumentScope scope, SpaceInfo info) { return read(scope, info, null); }
 
     public CanvasDocument read(DocumentScope scope, SpaceInfo info, String itemId) {
+        return readItems(scope, info, itemId == null ? List.of() : List.of(itemId));
+    }
+
+    /** Metadata plus what access checks need of the named items; items the canvas does not have are absent. */
+    public CanvasDocument readItems(DocumentScope scope, SpaceInfo info, List<String> itemIds) {
         if (info == null || password.isBlank()) throw unavailable();
         String key = scope.redisKey(info.getSpaceId());
 
@@ -92,7 +97,7 @@ public class CanvasRedisDocumentReader {
             try {
                 RedisAddress endpoint = new RedisAddress(info.getRedisInfo().getRedisIp(),
                         Integer.parseInt(info.getRedisInfo().getRedisPort()));
-                String json = readDocument(endpoint, false, key, itemId);
+                String json = readDocument(endpoint, false, key, itemIds);
                 logService.reportAvailability("redis", true, Map.of("endpoint", endpoint.host() + ":" + endpoint.port()));
                 return objectMapper.readValue(json, CanvasDocument.class);
             } catch (Exception e) {
@@ -110,7 +115,7 @@ public class CanvasRedisDocumentReader {
                 String json;
                 try {
                     master = discoverMaster(seed);
-                    json = readDocument(master, true, key, itemId);
+                    json = readDocument(master, true, key, itemIds);
                 } catch (Exception ignored) {
                     // A seed can briefly return its old view during promotion.
                     // Query the other seeds and verify the candidate's ROLE.
@@ -179,7 +184,7 @@ public class CanvasRedisDocumentReader {
         }
     }
 
-    private String readDocument(RedisAddress endpoint, boolean requirePrimary, String key, String itemId) throws Exception {
+    private String readDocument(RedisAddress endpoint, boolean requirePrimary, String key, List<String> itemIds) throws Exception {
         try (Socket socket = openSocket(endpoint)) {
             InputStream in = socket.getInputStream();
             OutputStream out = socket.getOutputStream();
@@ -198,10 +203,10 @@ public class CanvasRedisDocumentReader {
 
             List<String> command = new ArrayList<>(List.of("JSON.GET", key));
             for (String field : METADATA_FIELDS) command.add("$[" + objectMapper.writeValueAsString(field) + "]");
-            var itemPaths = new java.util.LinkedHashMap<String,String>();
-            if (itemId != null) for (String field : List.of("kind","runtimeRole","permission","locked")) {
+            var itemPaths = new java.util.LinkedHashMap<String,Map<String,String>>();
+            for (String itemId : itemIds) for (String field : List.of("kind","runtimeRole","permission","locked")) {
                 String path = "$[\"items\"][" + objectMapper.writeValueAsString(itemId) + "][" + objectMapper.writeValueAsString(field) + "]";
-                itemPaths.put(field,path); command.add(path);
+                if (itemPaths.computeIfAbsent(itemId, id -> new java.util.LinkedHashMap<>()).put(field,path) == null) command.add(path);
             }
             writeCommand(out, command.toArray(String[]::new));
             Object reply = readReply(in);
@@ -215,11 +220,13 @@ public class CanvasRedisDocumentReader {
                 if (values != null && values.isArray() && !values.isEmpty()) metadata.set(METADATA_FIELDS.get(i), values.get(0));
             }
             if (metadata.isEmpty()) throw new IOException("Canvas metadata is missing");
-            if (itemId != null) {
+            var items = objectMapper.createObjectNode();
+            itemPaths.forEach((itemId,paths)-> {
                 var item = objectMapper.createObjectNode();
-                itemPaths.forEach((field,path)-> { var values=projection.get(path); if(values!=null && values.isArray() && !values.isEmpty())item.set(field,values.get(0)); });
-                if(!item.isEmpty())metadata.putObject("items").set(itemId,item);
-            }
+                paths.forEach((field,path)-> { var values=projection.get(path); if(values!=null && values.isArray() && !values.isEmpty())item.set(field,values.get(0)); });
+                if(!item.isEmpty())items.set(itemId,item);
+            });
+            if (!items.isEmpty()) metadata.set("items", items);
             return objectMapper.writeValueAsString(CanvasDocumentJson.normalize(metadata));
         }
     }

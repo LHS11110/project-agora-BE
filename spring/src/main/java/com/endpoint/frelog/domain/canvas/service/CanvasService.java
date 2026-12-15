@@ -299,6 +299,20 @@ public class CanvasService {
         return getItemDocument(DocumentScope.CANVAS, canvasId, currentUser, itemId);
     }
 
+    /**
+     * The canvas with these items. `getCanvasDocument` of an open canvas has no items at all:
+     * whoever asks about objects has to name them.
+     */
+    @Transactional(readOnly = true)
+    public CanvasDocument getCanvasItemsDocument(Integer canvasId, CustomUserDetails currentUser, java.util.List<String> itemIds) {
+        if (currentUser == null) throw new CustomException(ErrorCode.UNAUTHORIZED, "로그인이 필요한 요청입니다.");
+        SpaceInfo info = getSpaceInfoWithLockOrThrow(DocumentScope.CANVAS, canvasId);
+        CanvasDocument doc = Boolean.TRUE.equals(info.getIsCached())
+                ? redisDocumentReader.readItems(DocumentScope.CANVAS, info, itemIds) : getDocumentOrThrow(DocumentScope.CANVAS, canvasId);
+        if (!CanvasVisibility.allows(doc, currentUser)) throw new CustomException(DocumentScope.CANVAS.notFoundError());
+        return doc;
+    }
+
     @Transactional(readOnly = true)
     public CanvasDocument getItemDocument(DocumentScope scope, Integer id, CustomUserDetails currentUser, String itemId) {
         if (currentUser == null) {
