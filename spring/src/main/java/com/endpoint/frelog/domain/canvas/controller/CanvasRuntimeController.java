@@ -207,7 +207,12 @@ public class CanvasRuntimeController {
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
     public record ContainerRequest(String operation, String objectId, Map<String,Object> image, String command,
             java.util.List<String> env, Integer tail, java.util.List<String> containers, java.util.List<String> images,
-            String passwordGrant, Map<String,Object> topology, Long basis, Boolean network) {
+            String passwordGrant, Map<String,Object> topology, Long basis, Boolean network, Map<String,Object> app) {
+        public ContainerRequest(String operation, String objectId, Map<String,Object> image, String command,
+                java.util.List<String> env, Integer tail, java.util.List<String> containers, java.util.List<String> images,
+                String passwordGrant, Map<String,Object> topology, Long basis, Boolean network) {
+            this(operation, objectId, image, command, env, tail, containers, images, passwordGrant, topology, basis, network, null);
+        }
         public ContainerRequest(String operation, String objectId, Map<String,Object> image, String command,
                 java.util.List<String> env, Integer tail, java.util.List<String> containers, java.util.List<String> images, String passwordGrant) {
             this(operation, objectId, image, command, env, tail, containers, images, passwordGrant, null, null, null);
@@ -228,18 +233,57 @@ public class CanvasRuntimeController {
                 .body(runtime.metrics(canvasId, request.since(), request.detail()));
     }
 
+    /** Kubernetes objects of this canvas, in the canvas's own namespace of the configured cluster. */
     @PostMapping("/{canvasId}/runtime/kubernetes")
     public ResponseEntity<Map<String,Object>> kubernetes(@PathVariable Integer canvasId,
             @RequestBody KubernetesDeployments.Request request, @AuthenticationPrincipal CustomUserDetails user) {
-        String id = request.objectId();
-        CanvasDocument doc = authorizeRuntimeObject(canvasId, id, request.passwordGrant(), user, "container");
-        if (!"status".equals(request.operation())) {
-            var item = (Map<?,?>) doc.getItems().get(id);
-            if (Boolean.TRUE.equals(item.get("locked"))) throw new CustomException(ErrorCode.ACCESS_DENIED);
-            if (!CanvasGroupPermissions.admin(doc,user.getUserId()))
-                checkRuntimeGroups(doc,user,item,true);
+        String operation = request.operation() == null ? "" : request.operation();
+        Map<String,Object> result;
+        if ("overview".equals(operation) || "prune".equals(operation)) {
+            var ids = request.ids() != null && request.ids().isEmpty() ? java.util.List.<String>of() : boundedContainers(request.ids());
+            var doc = authorizeItems(canvasId, request.passwordGrant(), user, ids);
+            result = "prune".equals(operation) ? deployments.prune(canvasId, deletedObjects(doc, ids))
+                    : deployments.overview(canvasId, kubernetesRoles(doc, ids, user));
+        } else {
+            String id = request.objectId();
+            CanvasDocument doc = authorizeRuntimeObject(DocumentScope.CANVAS, canvasId, id, request.passwordGrant(), user, KubernetesDeployments.ROLES);
+            String role = kubernetesRole(doc, id);
+            if (KubernetesDeployments.changes(operation)) {
+                var item = (Map<?,?>) doc.getItems().get(id);
+                if (Boolean.TRUE.equals(item.get("locked"))) throw new CustomException(ErrorCode.ACCESS_DENIED);
+                if (!CanvasGroupPermissions.admin(doc,user.getUserId()))
+                    checkRuntimeGroups(doc,user,item,true);
+            }
+            // A service sends traffic to its target: the member must be able to run that object too.
+            if (KubernetesDeployments.SERVICE.equals(role) && "apply".equals(operation)) {
+                var workloads = new java.util.HashSet<>(KubernetesDeployments.ROLES);
+                workloads.remove(KubernetesDeployments.SERVICE);
+                authorizeRuntimeObject(DocumentScope.CANVAS, canvasId, request.targetId(), request.passwordGrant(), user, workloads);
+            }
+            result = deployments.execute(canvasId, role, request);
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(deployments.execute(canvasId,request));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+    }
+
+    private static String kubernetesRole(CanvasDocument doc, String id) {
+        Object role = doc.getItems().get(id) instanceof Map<?,?> item && "shape".equals(item.get("kind")) ? item.get("runtimeRole") : null;
+        if (!(role instanceof String name) || !KubernetesDeployments.ROLES.contains(name))
+            throw new CustomException(ErrorCode.ACCESS_DENIED,"실행 객체가 없거나 접근할 수 없습니다.");
+        return name;
+    }
+
+    /** Of the objects asked about, those this member may execute. */
+    private Map<String,String> kubernetesRoles(CanvasDocument doc, java.util.List<String> ids, CustomUserDetails user) {
+        var roles = new java.util.LinkedHashMap<String,String>();
+        boolean admin = CanvasGroupPermissions.admin(doc, user.getUserId());
+        for (String id : ids) {
+            try {
+                String role = kubernetesRole(doc, id);
+                if (!admin) checkRuntimeGroups(doc, user, (Map<?,?>) doc.getItems().get(id), false);
+                roles.put(id, role);
+            } catch (CustomException hidden) { /* deleted meanwhile, or of a group without execute permission */ }
+        }
+        return roles;
     }
 
     /** Container and image objects: Podman inside this canvas's VM, never on the host. */
@@ -249,9 +293,19 @@ public class CanvasRuntimeController {
         String operation = request.operation() == null ? "" : request.operation();
         CanvasDocument doc;
         switch (operation) {
+            case "paas_status", "paas_logs", "paas_get", "paas_deploy", "paas_scale", "paas_restart", "paas_delete" -> {
+                doc = authorizeRuntimeObject(canvasId, request.objectId(), request.passwordGrant(), user, "paas-app");
+                if (!java.util.Set.of("paas_status","paas_logs","paas_get").contains(operation)) {
+                    var item = (Map<?,?>) doc.getItems().get(request.objectId());
+                    if (Boolean.TRUE.equals(item.get("locked"))) throw new CustomException(ErrorCode.ACCESS_DENIED);
+                    if (!CanvasGroupPermissions.admin(doc,user.getUserId())) checkRuntimeGroups(doc,user,item,true);
+                }
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+                        runtime.paas(canvasId, operation, request.objectId(), request.app()));
+            }
             case "status" -> doc = authorize(canvasId, request.passwordGrant(), user, "execute");
             case "prune" -> doc = authorizeItems(canvasId, request.passwordGrant(), user, boundedContainers(request.containers()));
-            case "image_prepare", "image_remove" -> doc = authorizeRuntimeObject(canvasId, request.objectId(), request.passwordGrant(), user, "container-image");
+            case "image_prepare", "image_remove" -> doc = authorizeImage(canvasId, request.objectId(), request.passwordGrant(), user);
             case "start", "stop", "remove", "logs", "exec" -> doc = authorizeRuntimeObject(canvasId, request.objectId(), request.passwordGrant(), user, "container");
             case "network_apply" -> doc = authorizeRuntimeObjects(canvasId, CanvasRuntimeService.topologyObjects(request.topology()), request.passwordGrant(), user);
             case "network_status" -> {
@@ -274,6 +328,18 @@ public class CanvasRuntimeController {
                 request.objectId(), request.image(), request.command(), request.env(), request.tail(),
                 // Only what the canvas itself no longer has: a client may not see every object.
                 "prune".equals(operation) ? deletedObjects(doc, request.containers()) : request.containers(), request.images(), request.topology(), request.basis(), request.network()));
+    }
+
+    /** An image object, or a frame that builds the code in it. */
+    private CanvasDocument authorizeImage(Integer canvasId, String objectId, String passwordGrant, CustomUserDetails user) {
+        if (objectId == null || !objectId.matches("[a-zA-Z0-9_-]{1,128}")) throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "실행 객체를 확인하세요.");
+        CanvasDocument doc = authorize(canvasId, passwordGrant, user, "execute", objectId);
+        if (!(doc.getItems().get(objectId) instanceof Map<?,?> item)
+                || !("frame".equals(item.get("kind")) ? item.get("frameRoles") instanceof java.util.Collection<?> roles && roles.contains("build")
+                        : "shape".equals(item.get("kind")) && "container-image".equals(item.get("runtimeRole"))))
+            throw new CustomException(ErrorCode.ACCESS_DENIED, "실행 객체가 없거나 접근할 수 없습니다.");
+        if (!CanvasGroupPermissions.admin(doc, user.getUserId())) checkRuntimeGroups(doc, user, item, false);
+        return doc;
     }
 
     private static java.util.List<String> boundedContainers(java.util.List<String> ids) {
@@ -306,10 +372,14 @@ public class CanvasRuntimeController {
     }
 
     private CanvasDocument authorizeRuntimeObject(DocumentScope scope, Integer spaceId, String objectId, String passwordGrant, CustomUserDetails user,String role) {
+        return authorizeRuntimeObject(scope, spaceId, objectId, passwordGrant, user, java.util.Set.of(role));
+    }
+
+    private CanvasDocument authorizeRuntimeObject(DocumentScope scope, Integer spaceId, String objectId, String passwordGrant, CustomUserDetails user, java.util.Set<String> roles) {
         if(objectId==null||!objectId.matches("[a-zA-Z0-9_-]{1,128}"))throw new CustomException(ErrorCode.INVALID_INPUT_VALUE,"실행 객체를 확인하세요.");
         CanvasDocument doc = authorize(scope,spaceId,passwordGrant,user,"execute",objectId);
         Object raw = doc.getItems().get(objectId);
-        if (!(raw instanceof Map<?,?> item) || !"shape".equals(item.get("kind")) || !role.equals(item.get("runtimeRole")))
+        if (!(raw instanceof Map<?,?> item) || !"shape".equals(item.get("kind")) || !(item.get("runtimeRole") instanceof String role) || !roles.contains(role))
             throw new CustomException(ErrorCode.ACCESS_DENIED,"실행 객체가 없거나 접근할 수 없습니다.");
         if (!CanvasGroupPermissions.admin(doc,user.getUserId())) checkRuntimeGroups(doc,user,item,false);
         return doc;

@@ -119,6 +119,50 @@ void operations(){
  AGORA_CHECK(mirrored.items["vm-box"]["networkState"]["networks"].is_array());
  bool settings_denied=false;try{agora::broker::prepare(Json::array({{{"action","patch"},{"id","vm-box"},{"patch",{{"containerState",{{"status","running"}}},{"containerName","x"}}}}}),read,none,false,&executors,&executors,&executors);}catch(const std::invalid_argument&){settings_denied=true;}
  AGORA_CHECK(settings_denied);
+ auto logic=shape;logic["runtimeRole"]="logic-lab";
+ logic["circuit"]={{"bits",1},{"nodes",Json::array({{{"type","IN"},{"id","A"},{"value",1},{"x",40},{"y",20},{"inputs",Json::object()}}})},{"frames",Json::array({Json::array({1})})},{"time",0}};
+ AGORA_CHECK(run(Json::array({{{"action","create"},{"id","lab"},{"patch",logic}}})).items["lab"]["circuit"]["bits"]==1);
+ logic["circuit"]["bits"]=20;reject(Json::array({{{"action","create"},{"id","bad-lab"},{"patch",logic}}}));
+ auto paas=shape;paas["runtimeRole"]="paas-app";paas["paasPort"]=80;paas["paasRoute"]=8088;paas["paasMemory"]=128;paas["paasInstances"]=2;paas["paasEnv"]="MODE=test";
+ AGORA_CHECK(run(Json::array({{{"action","create"},{"id","paas"},{"patch",paas}}})).items["paas"]["paasInstances"]==2);
+ paas["paasRoute"]=23;reject(Json::array({{{"action","create"},{"id","bad-paas"},{"patch",paas}}}));
+ // Kubernetes objects follow the same rule: settings need write permission, the mirrored state only execute.
+ auto deploy=shape;deploy["runtimeRole"]="kube-deployment";deploy["kubeName"]="web";deploy["kubeCommand"]="";deploy["kubeEnv"]="";deploy["kubeReplicas"]=2;deploy["kubePort"]=8080;store["deploy"]=deploy;
+ auto service=shape;service["runtimeRole"]="kube-service";service["kubeName"]="web";service["kubePort"]=80;service["kubeTargetPort"]=8080;
+ auto pod=shape;pod["runtimeRole"]="kube-pod";pod["kubeName"]="job";pod["kubeCommand"]="sleep 60";pod["kubePort"]=0;
+ for(const auto& [id,object]:std::vector<std::pair<std::string,Json>>{{"kd",deploy},{"ks",service},{"kp",pod}})AGORA_CHECK(run(Json::array({{{"action","create"},{"id",id},{"patch",object}}})).items[id]["runtimeRole"]==object["runtimeRole"]);
+ for(const auto& [object,field,value]:std::vector<std::tuple<Json,std::string,Json>>{{deploy,"kubeReplicas",13},{deploy,"kubeReplicas",1.5},{deploy,"kubeTargetPort",80},{service,"kubeReplicas",1},{service,"kubePort",70000},{service,"kubeCommand","x"},{pod,"kubeReplicas",1},{box,"kubeName","x"},{box,"kubeState",Json::object()},{deploy,"kubeState","x"}}){
+  auto wrong=object;wrong[field]=value;reject(Json::array({{{"action","create"},{"id","bad-kube"},{"patch",wrong}}}));
+ }
+ auto seen=agora::broker::prepare(Json::array({{{"action","patch"},{"id","deploy"},{"patch",{{"kubeState",{{"phase","ready"},{"pods",Json::array()}}}}}}}),read,none,false,&executors,&executors,&executors);
+ AGORA_CHECK(seen.items["deploy"]["kubeState"]["phase"]=="ready");
+ settings_denied=false;try{agora::broker::prepare(Json::array({{{"action","patch"},{"id","deploy"},{"patch",{{"kubeState",{{"phase","ready"}}},{"kubeReplicas",5}}}}}),read,none,false,&executors,&executors,&executors);}catch(const std::invalid_argument&){settings_denied=true;}
+ AGORA_CHECK(settings_denied);
+ // Assembly objects: orders on assemblers, speeds on belts, layouts on placers, provenance on products.
+ auto assembler=shape;assembler["runtimeRole"]="assembler";assembler["assemblyLanguage"]="python";
+ assembler["assemblyOrders"]=Json::array({{{"id","o1"},{"task","sum a list"},{"status","waiting"},{"at",1},{"round",0}}});
+ auto belt=shape;belt["runtimeRole"]="conveyor";belt["conveyorSpeed"]=240;
+ auto placer=shape;placer["runtimeRole"]="placer";placer["layoutMode"]="grid";placer["layoutColumns"]=3;placer["layoutGap"]=24;placer["layoutFit"]=true;
+ Json product={{"kind","text"},{"renderMode","code"},{"text","print(1)"},{"language","python"},{"x",0.5},{"y",0.1},{"width",0.26},{"permission","writers"}};
+ Json transit={{"path",Json::array({Json::array({0.1,0.1}),Json::array({0.5,0.2})})},{"start",1},{"duration",900}};
+ product["assemblyProduct"]={{"assembler","asm"},{"order","o1"},{"stage","placed"},{"transit",transit}};
+ for(const auto& [id,object]:std::vector<std::pair<std::string,Json>>{{"asm",assembler},{"belt",belt},{"place",placer},{"made",product}})AGORA_CHECK(run(Json::array({{{"action","create"},{"id",id},{"patch",object}}})).items.contains(id));
+ for(const auto& [object,field,value]:std::vector<std::tuple<Json,std::string,Json>>{{belt,"assemblyOrders",Json::array()},{assembler,"conveyorSpeed",240},{belt,"conveyorSpeed",5000},{placer,"layoutMode","stack"},{placer,"layoutColumns",13},{placer,"layoutColumns",2.5},{placer,"layoutFit","yes"},{box,"layoutGap",10},
+  {assembler,"assemblyOrders",Json::array({{{"id","o1"},{"task","x"},{"status","shipped"}}})},{assembler,"assemblyOrders",Json::array({{{"task","x"},{"status","waiting"}}})},{assembler,"assemblyProduct",product["assemblyProduct"]},{product,"assemblyProduct",{{"stage","done"},{"assembler","asm"},{"order","o1"}}}}){
+  auto wrong=object;wrong[field]=value;reject(Json::array({{{"action","create"},{"id","bad-assembly"},{"patch",wrong}}}));
+ }
+ // 3D CAD: a tree of shapes and the camera, on cad-3d objects only.
+ auto cad=shape;cad["runtimeRole"]="cad-3d";
+ Json body={{"id","b1"},{"type","box"},{"name","몸체"},{"mode","solid"},{"color","#3498db"},{"pos",{0,0,0}},{"size",{56,24,6}},{"rot",{0,0,0}},{"params",{{"bevel",1.5}}}};
+ cad["cadShapes"]=Json::array({{{"id","g1"},{"type","group"},{"name","키링"},{"children",Json::array({body})}}});
+ cad["cadView"]={{"yaw",-0.78},{"pitch",0.56},{"distance",145},{"target",{0,0,10}},{"ortho",false},{"gridSize",200},{"snapGrid",1},{"showGrid",true},{"workplaneZ",0}};
+ AGORA_CHECK(run(Json::array({{{"action","create"},{"id","cad"},{"patch",cad}}})).items["cad"]["cadShapes"].size()==1);
+ for(const auto& [field,value]:std::vector<std::pair<std::string,Json>>{{"cadShapes",Json::array({{{"id","x"},{"type","teapot"}}})},{"cadShapes",Json::array({{{"id","x"},{"type","box"},{"size",{1,0,1}}}})},
+  {"cadShapes",Json::array({{{"id","x"},{"type","group"},{"children",Json::array()}}})},{"cadShapes",Json::array({{{"id","x"},{"type","box"},{"color","red"}}})},{"cadShapes","box"},{"cadView",{{"target",{0,0}}}},{"cadView",{{"yaw","left"}}}}){
+  auto wrong=cad;wrong[field]=value;reject(Json::array({{{"action","create"},{"id","bad-cad"},{"patch",wrong}}}));
+ }
+ auto notCad=shape;notCad["cadShapes"]=cad["cadShapes"];reject(Json::array({{{"action","create"},{"id","bad-cad"},{"patch",notCad}}}));
+ auto rolewrong=shape;rolewrong["runtimeRole"]="factory";reject(Json::array({{{"action","create"},{"id","bad-assembly"},{"patch",rolewrong}}}));
  auto executor=shape; executor["runtimeRole"]="executor";
  auto accepted=run(Json::array({{{"action","create"},{"id","executor"},{"patch",executor}}}));
  AGORA_CHECK(accepted.items["executor"]["runtimeRole"]=="executor");
@@ -159,6 +203,15 @@ void operations(){
  auto graph=run(Json::array({{{"action","create"},{"id","wire"},{"patch",connector}},{{"action","create"},{"id","new"},{"patch",shape}}}));
  AGORA_CHECK(graph.items.size()==2);
  reject(Json::array({{{"action","create"},{"id","wire"},{"patch",connector}}}));
+ // Waypoints: connectors only, 1..32 points of finite {t in 0..1, x, y}.
+ auto routed=connector;routed["waypoints"]=Json::array({{{"t",0.25},{"x",0.1},{"y",-0.05}},{{"t",0.75},{"x",0},{"y",0.2}}});
+ AGORA_CHECK(run(Json::array({{{"action","create"},{"id","routed"},{"patch",routed}},{{"action","create"},{"id","new"},{"patch",shape}}})).items["routed"]["waypoints"].size()==2);
+ for(const auto& bad:{Json::array(),Json::array({{{"t",1.5},{"x",0},{"y",0}}}),Json::array({{{"t",0.5},{"x",0}}}),Json::array({{{"t",0.5},{"x",0},{"y",0},{"z",1}}}),Json::array({{{"t",0.5},{"x","0"},{"y",0}}})}){
+  auto wrong=routed;wrong["waypoints"]=bad;reject(Json::array({{{"action","create"},{"id","bad-route"},{"patch",wrong}},{{"action","create"},{"id","new"},{"patch",shape}}}));
+ }
+ auto tooMany=routed;tooMany["waypoints"]=Json::array();for(int i=0;i<33;i++)tooMany["waypoints"].push_back({{"t",0.5},{"x",0},{"y",0}});
+ reject(Json::array({{{"action","create"},{"id","bad-route"},{"patch",tooMany}},{{"action","create"},{"id","new"},{"patch",shape}}}));
+ auto notConnector=shape;notConnector["waypoints"]=routed["waypoints"];reject(Json::array({{{"action","create"},{"id","bad-route"},{"patch",notConnector}}}));
  Json text{{"kind","text"},{"text","a"},{"permission","writers"},{"automerge_snapshot","base"},{"automerge_changes",Json::array({{{"field","text"},{"change","a"}}})}};
  store["text"]=text;
  auto merged=run(Json::array({{{"action","patch"},{"id","text"},{"patch",{{"text","b"},{"automerge_snapshot","other"},{"automerge_changes",Json::array({{{"field","text"},{"change","b"}}})}}}}}));

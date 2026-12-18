@@ -1,0 +1,25 @@
+# Connects Spring to the cluster of kubernetes/local/compose.yml. Use with docker-compose.backend.yml.
+services:
+  spring:
+    environment:
+      AGORA_KUBE_API: https://agora-kubernetes:6443
+      AGORA_KUBE_REGISTRIES: ${AGORA_KUBE_REGISTRIES:-docker.io}
+      AGORA_KUBE_REQUESTS: /run/agora-kube-requests
+    volumes:
+      - kubernetes-credentials:/run/agora-kube:ro
+      - kubernetes-requests:/run/agora-kube-requests
+    networks:
+      agora-kubernetes:
+
+networks:
+  agora-kubernetes:
+    external: true
+    name: agora-kubernetes
+
+volumes:
+  kubernetes-credentials:
+    external: true
+    name: agora-kubernetes-credentials
+  kubernetes-requests:
+    external: true
+    name: agora-kubernetes-requests

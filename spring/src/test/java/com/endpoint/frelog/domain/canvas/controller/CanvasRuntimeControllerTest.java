@@ -271,6 +271,30 @@ class CanvasRuntimeControllerTest {
         assertThrows(CustomException.class,()->controller.notebook(12,new CanvasRuntimeController.NotebookRequest("nb","prepare","",null),user));verifyNoInteractions(runtime);
     }
 
+    @Test void aFrameThatBuildsPreparesItsImage() {
+        var doc=new CanvasDocument();doc.setCanvasId(12);doc.setAdminUserId(99L);
+        doc.setInnerGroup(Map.of("readers",java.util.List.of(7L)));
+        doc.setGroupPermissions(Map.of("readers",Map.of("read",true,"execute",true,"write",false)));
+        var group=java.util.List.of("readers");
+        doc.setItems(Map.of("build",Map.of("kind","frame","frameRoles",java.util.List.of("objects","build"),"permission",group),
+                "slide",Map.of("kind","frame","permission",group),
+                "posing",Map.of("kind","shape","frameRoles",java.util.List.of("build"),"permission",group)));
+        when(user.getUserId()).thenReturn(7L);when(canvases.getCanvasItemDocument(eq(12),eq(user),anyString())).thenReturn(doc);
+        var image=Map.<String,Object>of("source","dockerfile","dockerfile","FROM debian\n","files",Map.of("app/a.py","1"),"owner","build");
+        when(runtime.container(12,"image_prepare","build",image,null,null,null,null,null,null,null,null)).thenReturn(Map.of("job","queued"));
+        assertEquals("queued",controller.containers(12,imageRequest("image_prepare","build",image),user).getBody().get("job"));
+        for(String id:java.util.List.of("slide","posing","absent"))assertThrows(CustomException.class,()->controller.containers(12,imageRequest("image_prepare",id,image),user));
+        assertThrows(CustomException.class,()->controller.containers(12,imageRequest("start","build",image),user));
+        assertThrows(CustomException.class,()->controller.containers(12,imageRequest("image_remove","build",image),user));
+        doc.setGroupPermissions(Map.of("readers",Map.of("read",true,"execute",false,"write",true)));
+        assertThrows(CustomException.class,()->controller.containers(12,imageRequest("image_prepare","build",image),user));
+        verify(runtime,times(1)).container(any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any());
+    }
+
+    private static CanvasRuntimeController.ContainerRequest imageRequest(String operation,String id,Map<String,Object> image) {
+        return new CanvasRuntimeController.ContainerRequest(operation,id,image,null,null,null,null,null,null);
+    }
+
     @Test void containerObjectsRequireObjectExecutionAndWriteToDiscard() {
         var doc=new CanvasDocument();doc.setCanvasId(12);doc.setAdminUserId(99L);
         doc.setInnerGroup(Map.of("readers",java.util.List.of(7L)));
@@ -353,6 +377,27 @@ class CanvasRuntimeControllerTest {
         verifyNoInteractions(runtime);
     }
 
+    @Test void paasChecksWriteAndExecuteOnTheSameObjectGroup() {
+        var doc=new CanvasDocument();
+        doc.setVisibility("public"); doc.setInitGroup("public");
+        doc.setInnerGroup(Map.of("public",java.util.List.of(),"run",java.util.List.of(7L),"edit",java.util.List.of(7L)));
+        doc.setGroupPermissions(Map.of("public",7,"run",5,"edit",3));
+        when(user.getUserId()).thenReturn(7L);
+        when(canvases.getCanvasItemDocument(12,user,"box")).thenReturn(doc);
+        var read = new CanvasRuntimeController.ContainerRequest("paas_status","box",null,null,null,null,null,null,null);
+        var change = new CanvasRuntimeController.ContainerRequest("paas_restart","box",null,null,null,null,null,null,null);
+        doc.setItems(Map.of("box",Map.of("kind","shape","runtimeRole","paas-app","permission","public")));
+        assertThrows(CustomException.class,()->controller.containers(12,read,user));
+        doc.setItems(Map.of("box",Map.of("kind","shape","runtimeRole","paas-app","permission","run")));
+        controller.containers(12,read,user);
+        assertThrows(CustomException.class,()->controller.containers(12,change,user));
+        doc.setGroupPermissions(Map.of("run",7));
+        controller.containers(12,change,user);
+
+        doc.setItems(Map.of("box",Map.of("kind","shape","runtimeRole","paas-app","permission","run","locked",true)));
+        assertThrows(CustomException.class,()->controller.containers(12,change,user));
+    }
+
     @Test void kubernetesChecksWriteAndExecuteOnTheSameObjectGroup() {
         var doc=new CanvasDocument();
         doc.setVisibility("public"); doc.setInitGroup("public");
@@ -369,8 +414,35 @@ class CanvasRuntimeControllerTest {
         assertThrows(CustomException.class,()->controller.kubernetes(12,change,user));
         doc.setGroupPermissions(Map.of("run",7));
         controller.kubernetes(12,change,user);
-        verify(kube).execute(12,change);
+        verify(kube).execute(12,"container",change);
         doc.setItems(Map.of("box",Map.of("kind","shape","runtimeRole","container","permission","run","locked",true)));
         assertThrows(CustomException.class,()->controller.kubernetes(12,change,user));
+    }
+
+    @Test void kubernetesServiceNeedsAccessToItsTargetAndOverviewListsOnlyRunnableObjects() {
+        var doc=new CanvasDocument();
+        doc.setVisibility("public"); doc.setInitGroup("public");
+        doc.setInnerGroup(Map.of("public",java.util.List.of(),"run",java.util.List.of(7L)));
+        doc.setGroupPermissions(Map.of("public",1,"run",7));
+        when(user.getUserId()).thenReturn(7L);
+        when(canvases.getCanvasItemDocument(eq(12),eq(user),any())).thenReturn(doc);
+        when(canvases.getCanvasItemsDocument(eq(12),eq(user),any())).thenReturn(doc);
+        doc.setItems(Map.of(
+            "svc",Map.of("kind","shape","runtimeRole","kube-service","permission","run"),
+            "web",Map.of("kind","shape","runtimeRole","kube-deployment","permission","run"),
+            "secret",Map.of("kind","shape","runtimeRole","kube-deployment","permission","public"),
+            "lan",Map.of("kind","shape","runtimeRole","network-switch","permission","run")));
+        java.util.function.Function<String,Request> apply=target->new Request("svc","apply","",null,null,null,null,null,"web",80,8080,target,null,null,null,null);
+        for(String denied:java.util.Arrays.asList("secret","lan","svc","gone",null))
+            assertThrows(CustomException.class,()->controller.kubernetes(12,apply.apply(denied),user));
+        verifyNoInteractions(kube);
+        controller.kubernetes(12,apply.apply("web"),user);
+        verify(kube).execute(12,"kube-service",apply.apply("web"));
+        var ids=java.util.List.of("svc","web","secret","lan","gone");
+        controller.kubernetes(12,new Request(null,"overview",null,null,null,null,null,null,null,null,null,null,null,null,null,ids),user);
+        verify(kube).overview(12,Map.of("svc","kube-service","web","kube-deployment"));
+        // Only what the canvas itself no longer has is stopped.
+        controller.kubernetes(12,new Request(null,"prune",null,null,null,null,null,null,null,null,null,null,null,null,null,ids),user);
+        verify(kube).prune(12,java.util.List.of("gone"));
     }
 }

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Standard hosted runners are free for public repositories only.
+# Skip jobs if visibility changes or the event omits it.
+jobs:
+  spring:
+    name: Spring tests
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '27'
+          cache-jdk: false
+      - run: ./gradlew --no-daemon test
+        working-directory: spring
+
+  cpp:
+    name: C++ build and CTest
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Fetch uSockets without unrelated nested submodules
+        run: git -C cpp/third_party/uWebSockets submodule update --init uSockets
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcpp-httplib-dev freetds-dev libssl-dev nlohmann-json3-dev zlib1g-dev
+      - run: cmake -S cpp -B cpp/build -DBUILD_TESTING=ON
+      - run: cmake --build cpp/build --parallel 2
+      - run: ctest --test-dir cpp/build --output-on-failure --no-tests=error

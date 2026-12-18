@@ -1,0 +1,82 @@
+# A single-node Kubernetes cluster for canvases, next to the backend on one host.
+#   docker compose -f kubernetes/local/compose.yml up -d --wait
+# Then start Spring with docker-compose.kubernetes-local.yml added to its files.
+#
+# The cluster needs a privileged container and runs members' images on this host's
+# kernel (never as root, without capabilities, and cut off from other networks).
+# For members you do not trust, use a cluster on its own machine: docs/KUBERNETES.md.
+name: agora-kubernetes
+
+services:
+  cluster:
+    image: rancher/k3s:v1.35.0-k3s1
+    container_name: agora-kubernetes
+    command:
+      - server
+      - --disable=traefik,servicelb,metrics-server,local-storage
+      - --tls-san=agora-kubernetes
+      - --node-name=agora
+      - --write-kubeconfig=/admin/kubeconfig
+    privileged: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: ${AGORA_KUBE_MEMORY:-4g}
+    cpus: ${AGORA_KUBE_CPUS:-4}
+    tmpfs: [/run, /var/run]
+    volumes:
+      - state:/var/lib/rancher/k3s
+      - admin:/admin
+    networks: [default, spring]
+    healthcheck:
+      test: [CMD, kubectl, --kubeconfig=/admin/kubeconfig, get, --raw=/readyz]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+
+  # Holds the administrator credential so that Spring never does.
+  access:
+    image: rancher/k3s:v1.35.0-k3s1
+    container_name: agora-kubernetes-access
+    entrypoint: [/bin/sh, /access.sh]
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      cluster:
+        condition: service_healthy
+    environment:
+      KUBECONFIG: /admin/kubeconfig
+      KUBE_SERVER: https://agora-kubernetes:6443
+      HOME: /tmp
+    volumes:
+      - ./access.sh:/access.sh:ro
+      - ../canvas.yaml:/canvas.yaml:ro
+      - admin:/admin:ro
+      - credentials:/credentials
+      - requests:/requests
+    networks: [spring]
+    healthcheck:
+      test: [CMD, test, -s, /credentials/ca.crt]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+networks:
+  spring:
+    name: agora-kubernetes
+    internal: true
+
+volumes:
+  state:
+    name: agora-kubernetes-state
+  admin:
+    name: agora-kubernetes-admin
+  credentials:
+    name: agora-kubernetes-credentials
+  requests:
+    name: agora-kubernetes-requests

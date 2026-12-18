@@ -15,7 +15,7 @@ inline void validate(const Json& item){
  if(item.contains("frameId")&&(!text(item,"frameId",128)||item["frameId"]==""||item.value("kind","")=="frame"))invalid();
  if(item.value("kind","")=="frame"&&(!text(item,"title",800)||!text(item,"text",16000)||!number(item,"frameOrder",0,1000000,true)||(item.contains("rotation")&&item["rotation"]!=0)))invalid();
  // What a frame does: any of these once each, or nothing. Absent: presentation only.
- if(item.contains("frameRoles")){const auto& roles=item["frameRoles"];static const std::unordered_set<std::string> known={"presentation","containers","objects"};std::unordered_set<std::string> seen;
+ if(item.contains("frameRoles")){const auto& roles=item["frameRoles"];static const std::unordered_set<std::string> known={"presentation","containers","objects","build"};std::unordered_set<std::string> seen;
   if(item.value("kind","")!="frame"||!roles.is_array())invalid();
   for(const auto& role:roles)if(!role.is_string()||!known.count(role.get<std::string>())||!seen.insert(role.get<std::string>()).second)invalid();}
  if(item.contains("portfolioCursor")){const auto& c=item["portfolioCursor"];if(item.value("kind","")!="portfolio"||!c.is_object()||c.size()!=5||!text(c,"runId",128)||c["runId"]==""||!text(c,"previousRunId",128)||!text(c,"frameId",128)||c["frameId"]==""||!number(c,"step",0,10000,true)||!number(c,"startedAt",0,8640000000000000.0,true))invalid();}

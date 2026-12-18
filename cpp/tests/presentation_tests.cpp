@@ -16,9 +16,13 @@ void frames(){
  cursor["previousRunId"]="first";run(Json::array({{{"action","patch"},{"id","p"},{"patch",{{"portfolioCursor",cursor}}}}}));
  a["frameId"]="missing";bool denied=false;try{run(Json::array({{{"action","patch"},{"id","a"},{"patch",a}}}));}catch(const std::invalid_argument& e){denied=std::string(e.what())=="FRAME_ACCESS_DENIED";}AGORA_CHECK(denied);
  a["frameId"]="f";a["animationPriority"]=-1;denied=false;try{agora::broker::validate(a);}catch(const std::invalid_argument&){denied=true;}AGORA_CHECK(denied);
- for(const Json& roles:{Json::array(),Json::array({"containers"}),Json::array({"presentation","containers","objects"})}){auto framed=f;framed["frameRoles"]=roles;agora::broker::validate(framed);}
+ for(const Json& roles:{Json::array(),Json::array({"containers"}),Json::array({"presentation","containers","objects"}),Json::array({"build"})}){auto framed=f;framed["frameRoles"]=roles;agora::broker::validate(framed);}
  run(Json::array({{{"action","patch"},{"id","f"},{"patch",{{"frameRoles",Json::array({"containers","objects"})}}}}}));AGORA_CHECK(store["f"]["frameRoles"].size()==2);
  for(const Json& roles:{Json("containers"),Json(nullptr),Json::array({"root"}),Json::array({1}),Json::array({"objects","objects"})}){auto framed=f;framed["frameRoles"]=roles;denied=false;try{agora::broker::validate(framed);}catch(const std::invalid_argument&){denied=true;}AGORA_CHECK(denied);}
+ // A frame that builds its code holds the image state, up to a compiler's messages; other fields stay with their objects.
+ {auto built=f;built["frameRoles"]=Json::array({"build"});built["imageState"]={{"status","error"},{"error",std::string(6000,'x')}};agora::broker::validate(built);
+ for(auto bad:{Json("ready"),Json{{"error",std::string(9000,'x')}}}){auto framed=built;framed["imageState"]=bad;denied=false;try{agora::broker::validate(framed);}catch(const std::invalid_argument&){denied=true;}AGORA_CHECK(denied);}
+ auto framed=built;framed["containerState"]=Json::object();denied=false;try{agora::broker::validate(framed);}catch(const std::invalid_argument&){denied=true;}AGORA_CHECK(denied);}
  a["animationPriority"]=0;a["frameRoles"]=Json::array({"containers"});denied=false;try{agora::broker::validate(a);}catch(const std::invalid_argument&){denied=true;}AGORA_CHECK(denied);
 }
 

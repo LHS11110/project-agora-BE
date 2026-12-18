@@ -16,14 +16,15 @@ namespace agora::broker {
 using Json=nlohmann::json;
 struct Mutation {Json items=Json::object(),previous=Json::object(),expected=Json::object(),translations=Json::array();bool only_translations=true;};
 inline const std::unordered_set<std::string>& objectFields(){
- static const std::unordered_set<std::string> fields={"containerName","containerCommand","containerEnv","containerState","imageSource","imageName","dockerfile","imageState","networkName","networkCidr","routerNat","lbAlgorithm","lbPorts","lbHealth","aclDefault","aclRules","networkState","timerDuration","timerRemaining","timerDeadline","frameId","frameRoles","animationPriority","frameOrder","frameLinkPriority","portfolioCursor","animation","animationPlayback","portfolioPages","portfolioDescription","projectType","projectBoard","projectIssueType","projectStatus","projectRequestedStatus","projectAssignee","projectPriority","projectStart","projectDue","projectParent","projectDependencies","projectSprint","projectPoints","projectRank","projectHistory","projectConfig","notebookCells","notebookResults","notebookCellIds","notebookId","notebookCell","notebookResult","valueType","valueNumber","valueMin","valueMax","valueStep","valueText","valueOptions","pdfPage","mediaState","mediaLoop","runtimeState","questionType","questionPrompt","questionOptions","questionAnswer","questionSubmitted","questionMaxScore","questionScore","questionFeedback","questionVersion","questionGradedVersion","kind","text","code","formula","format","filename","language","shapeType","visualStyle","volumeStyle","chartType","color","fill","permission","groupId","src","url","title","mediaType","from","to","fromPort","toPort","startHead","endHead","brush","embedUrl","videoId","renderMode","label","labelMode","groupTitle","thumbnail","cornerStyle","runtimeRole","runtimeResults","shadowBlur","shadowOpacity","shadowOffsetX","shadowOffsetY","depth","x","y","width","height","rotation","fontSize","strokeWidth","bend","opacity","contentScale","contentScaleX","contentScaleY","bendPointCount","headSize","vertexCount","fillOpacity","sketchFillOpacity","points","rows","columns","simulatePressure","complete","strokeEnabled","shadowEnabled","locked","imageFrameEnabled","bendPoints","members","channelType","name","order","categoryId","ideTitle","ideRootPath","ideOpenPath","ideOpenTabs","graphMode","graphExpressions","graphView","automerge_snapshot","automerge_changes"};
+ static const std::unordered_set<std::string> fields={"circuit","paasPort","paasRoute","paasMemory","paasInstances","paasEnv","assemblyLanguage","assemblyOrders","assemblyProduct","conveyorSpeed","layoutMode","layoutColumns","layoutGap","layoutFit","containerName","containerCommand","containerEnv","containerState","imageSource","imageName","dockerfile","imageState","networkName","networkCidr","routerNat","lbAlgorithm","lbPorts","lbHealth","aclDefault","aclRules","networkState","kubeName","kubeCommand","kubeEnv","kubeReplicas","kubePort","kubeTargetPort","kubeState","timerDuration","timerRemaining","timerDeadline","frameId","frameRoles","animationPriority","frameOrder","frameLinkPriority","portfolioCursor","animation","animationPlayback","portfolioPages","portfolioDescription","projectType","projectBoard","projectIssueType","projectStatus","projectRequestedStatus","projectAssignee","projectPriority","projectStart","projectDue","projectParent","projectDependencies","projectSprint","projectPoints","projectRank","projectHistory","projectConfig","notebookCells","notebookResults","notebookCellIds","notebookId","notebookCell","notebookResult","valueType","valueNumber","valueMin","valueMax","valueStep","valueText","valueOptions","pdfPage","mediaState","mediaLoop","runtimeState","questionType","questionPrompt","questionOptions","questionAnswer","questionSubmitted","questionMaxScore","questionScore","questionFeedback","questionVersion","questionGradedVersion","kind","text","code","formula","format","filename","language","shapeType","visualStyle","volumeStyle","chartType","color","fill","permission","groupId","src","url","title","mediaType","from","to","fromPort","toPort","startHead","endHead","brush","embedUrl","videoId","renderMode","label","labelMode","groupTitle","thumbnail","cornerStyle","runtimeRole","runtimeResults","shadowBlur","shadowOpacity","shadowOffsetX","shadowOffsetY","depth","x","y","width","height","rotation","fontSize","strokeWidth","bend","opacity","contentScale","contentScaleX","contentScaleY","bendPointCount","headSize","vertexCount","fillOpacity","sketchFillOpacity","points","rows","columns","simulatePressure","complete","strokeEnabled","shadowEnabled","locked","imageFrameEnabled","bendPoints","waypoints","cadShapes","cadView","members","channelType","name","order","categoryId","ideTitle","ideRootPath","ideOpenPath","ideOpenTabs","graphMode","graphExpressions","graphView","automerge_snapshot","automerge_changes"};
  return fields;
 }
-// Containers, their images and the network functions around them (switch, router,
-// load balancer, ACL). Settings stay on the object of their role; the *State fields
-// are small mirrors of the canvas VM written by members who may execute.
+// Containers, their images, the network functions around them (switch, router,
+// load balancer, ACL) and Kubernetes objects (Deployment, Service, Pod). Settings stay on the object of their role; the *State fields
+// are small mirrors of the canvas VM or cluster written by members who may execute.
 inline bool containerRole(const std::string& role){
- return role=="container"||role=="container-image"||role=="network-switch"||role=="network-router"||role=="network-lb"||role=="network-acl";
+ return role=="paas-app"||role=="container"||role=="container-image"||role=="network-switch"||role=="network-router"||role=="network-lb"||role=="network-acl"||
+  role=="kube-deployment"||role=="kube-service"||role=="kube-pod";
 }
 inline void validateContainerObject(const Json& item){
  const auto role=item.value("runtimeRole",std::string());
@@ -47,8 +48,103 @@ inline void validateContainerObject(const Json& item){
  if(item.contains("imageSource")&&item["imageSource"]!="registry"&&item["imageSource"]!="dockerfile")throw std::invalid_argument("ITEM_CONTAINER_INVALID");
  if(item.contains("lbAlgorithm")&&item["lbAlgorithm"]!="round-robin"&&item["lbAlgorithm"]!="random"&&item["lbAlgorithm"]!="source-hash")throw std::invalid_argument("ITEM_CONTAINER_INVALID");
  if(item.contains("aclDefault")&&item["aclDefault"]!="allow"&&item["aclDefault"]!="deny")throw std::invalid_argument("ITEM_CONTAINER_INVALID");
- state("containerState",role=="container",4096);state("imageState",role=="container-image",4096);
+ // A frame that builds its code into an image holds the state of that image, with a compiler's messages.
+ const bool frame=item.value("kind",std::string())=="frame";
+ state("containerState",role=="container",4096);state("imageState",role=="container-image"||frame,frame?8192:4096);
  state("networkState",network||role=="container",16384);
+ const bool deployment=role=="kube-deployment",service=role=="kube-service",workload=deployment||role=="kube-pod";
+ const auto kube_text=[&](const char* field,std::size_t limit,bool allowed){if(item.contains(field)&&!allowed)throw std::invalid_argument("ITEM_CONTAINER_INVALID");text(field,limit,"*");};
+ // 0 as a port means none was given yet.
+ const auto number=[&](const char* field,std::int64_t limit,bool allowed){
+  if(item.contains(field)&&(!allowed||!item[field].is_number_integer()||item[field]<0||item[field]>limit))throw std::invalid_argument("ITEM_CONTAINER_INVALID");
+ };
+ kube_text("kubeName",320,workload||service);kube_text("kubeCommand",16384,workload);kube_text("kubeEnv",160000,workload);
+ number("kubeReplicas",12,deployment);number("kubePort",65535,workload||service);number("kubeTargetPort",65535,service);
+ const bool paas=role=="paas-app";
+ text("paasEnv",32768,"paas-app");
+ number("paasPort",65535,paas);number("paasRoute",65535,paas);
+ number("paasMemory",2048,paas);number("paasInstances",12,paas);
+ if(paas&&(item.value("paasPort",80)<1||item.value("paasRoute",8088)<1024||item.value("paasMemory",128)<32||item.value("paasInstances",1)<1))throw std::invalid_argument("ITEM_CONTAINER_INVALID");
+ state("kubeState",workload||service,32768);
+}
+// Assembly objects (FE canvas/assembly): an assembler holds orders for agents, a belt its
+// speed, a placer how it lays out what it holds. A product carries the order it answers and
+// the ride it took. Shapes and sizes only; what the orders mean is the canvas's business.
+// 3D CAD objects (FE canvas/cad/cadModel.js validCadItem): a tree of solids and holes, and
+// the camera it is seen from. Shapes and sizes only; the geometry is the FE's business.
+inline bool cadVector(const Json& value,bool positive=false){
+ if(!value.is_array()||value.size()!=3)return false;
+ for(const auto& v:value)if(!v.is_number()||!std::isfinite(v.get<double>())||(positive&&v.get<double>()<=0))return false;
+ return true;
+}
+inline bool cadShapeValid(const Json& shape,int depth){
+ static const std::unordered_set<std::string> types={"box","cylinder","sphere","cone","roof","wedge","pyramid","torus","half-sphere","polygon","tube","star"};
+ if(!shape.is_object()||depth>6)return false;
+ if(!shape.contains("id")||!shape["id"].is_string()||shape["id"].get<std::string>().empty()||shape["id"].get<std::string>().size()>192)return false;
+ if(!shape.contains("type")||!shape["type"].is_string())return false;
+ const auto type=shape["type"].get<std::string>();
+ if(type!="group"&&!types.count(type))return false;
+ if(shape.contains("mode")&&!shape["mode"].is_null()&&shape["mode"]!="solid"&&shape["mode"]!="hole")return false;
+ if(shape.contains("color")&&!shape["color"].is_null()){
+  if(!shape["color"].is_string())return false;
+  const auto color=shape["color"].get<std::string>();
+  if(color.size()!=7||color[0]!='#'||color.find_first_not_of("0123456789abcdefABCDEF",1)!=std::string::npos)return false;
+ }
+ for(const auto* key:{"pos","rot"})if(shape.contains(key)&&!shape[key].is_null()&&!cadVector(shape[key]))return false;
+ if(shape.contains("size")&&!shape["size"].is_null()&&!cadVector(shape["size"],true))return false;
+ if(type=="group"){
+  if(!shape.contains("children")||!shape["children"].is_array()||shape["children"].empty()||shape["children"].size()>32)return false;
+  for(const auto& child:shape["children"])if(!cadShapeValid(child,depth+1))return false;
+ }
+ return true;
+}
+inline void validateCadObject(const Json& item){
+ if(!item.contains("cadShapes")&&!item.contains("cadView"))return;
+ const auto bad=[]{throw std::invalid_argument("ITEM_CAD_INVALID");};
+ if(item.value("runtimeRole",std::string())!="cad-3d")bad();
+ if(item.contains("cadShapes")&&!item["cadShapes"].is_null()){
+  const auto& shapes=item["cadShapes"];
+  // The FE counts 131072 characters; names may be Korean, three bytes each here.
+  if(!shapes.is_array()||shapes.size()>96||shapes.dump().size()>393216)bad();
+  for(const auto& shape:shapes)if(!cadShapeValid(shape,0))bad();
+ }
+ if(item.contains("cadView")&&!item["cadView"].is_null()){
+  const auto& view=item["cadView"];
+  if(!view.is_object()||view.dump().size()>2048)bad();
+  for(const auto* key:{"yaw","pitch","distance","gridSize","snapGrid","workplaneZ"})
+   if(view.contains(key)&&!view[key].is_null()&&(!view[key].is_number()||!std::isfinite(view[key].get<double>())))bad();
+  if(view.contains("target")&&!view["target"].is_null()&&!cadVector(view["target"]))bad();
+ }
+}
+inline bool assemblyRole(const std::string& role){return role=="assembler"||role=="conveyor"||role=="placer";}
+inline void validateAssemblyObject(const Json& item){
+ const auto role=item.value("runtimeRole",std::string());
+ const auto bad=[]{throw std::invalid_argument("ITEM_ASSEMBLY_INVALID");};
+ const auto text=[](const Json& value,std::size_t limit){return value.is_string()&&value.get<std::string>().size()<=limit;};
+ const auto number=[](const Json& value,double low,double high){return value.is_number()&&value.get<double>()>=low&&value.get<double>()<=high;};
+ if(item.contains("assemblyLanguage")&&(role!="assembler"||!text(item["assemblyLanguage"],32)||item["assemblyLanguage"].get<std::string>().empty()))bad();
+ if(item.contains("assemblyOrders")){
+  const auto& orders=item["assemblyOrders"];
+  if(role!="assembler"||!orders.is_array()||orders.size()>24||orders.dump().size()>400000)bad();
+  for(const auto& order:orders){
+   if(!order.is_object()||!order.contains("id")||!text(order["id"],40)||!order.contains("task")||!text(order["task"],16000)||!order.contains("status")||!order["status"].is_string())bad();
+   const auto status=order["status"].get<std::string>();
+   if(status!="waiting"&&status!="coding"&&status!="review"&&status!="revise"&&status!="placed")bad();
+   if((order.contains("feedback")&&!text(order["feedback"],8000))||(order.contains("productId")&&!text(order["productId"],128))||(order.contains("agent")&&!text(order["agent"],400)))bad();
+  }
+ }
+ if(item.contains("assemblyProduct")){
+  const auto& product=item["assemblyProduct"];
+  if(assemblyRole(role)||!product.is_object()||product.dump().size()>16384||!product.contains("stage")||!product["stage"].is_string())bad();
+  const auto stage=product["stage"].get<std::string>();
+  if(stage!="review"&&stage!="revise"&&stage!="placed")bad();
+  if(!product.contains("assembler")||!text(product["assembler"],128)||!product.contains("order")||!text(product["order"],40))bad();
+ }
+ if(item.contains("conveyorSpeed")&&(role!="conveyor"||!number(item["conveyorSpeed"],40,1200)))bad();
+ if(item.contains("layoutMode")&&(role!="placer"||!item["layoutMode"].is_string()||(item["layoutMode"]!="grid"&&item["layoutMode"]!="row"&&item["layoutMode"]!="column")))bad();
+ if(item.contains("layoutColumns")&&(role!="placer"||!item["layoutColumns"].is_number_integer()||item["layoutColumns"]<1||item["layoutColumns"]>12))bad();
+ if(item.contains("layoutGap")&&(role!="placer"||!number(item["layoutGap"],0,400)))bad();
+ if(item.contains("layoutFit")&&(role!="placer"||!item["layoutFit"].is_boolean()))bad();
 }
 inline void validate(const Json& item){
  static const std::unordered_set<std::string> kinds={"frame","portfolio","project","text","note","code","math","shape","table","chart","question","value","image","link","connector","stroke","pdf","user-group","channel"};
@@ -75,8 +171,35 @@ inline void validate(const Json& item){
  if(item.contains("mediaLoop")&&(item.value("kind","")!="link"||!item["mediaLoop"].is_boolean()))throw std::invalid_argument("ITEM_MEDIA_STATE_INVALID");
  if(item.contains("locked")&&!item["locked"].is_boolean())throw std::invalid_argument("ITEM_LOCK_INVALID");
  if(item.contains("volumeStyle")&&(!item["volumeStyle"].is_string()||(item["volumeStyle"]!="solid"&&item["volumeStyle"]!="wireframe")))throw std::invalid_argument("ITEM_VOLUME_STYLE_INVALID");
- if(item.contains("runtimeRole")&&(item.value("kind","")!="shape"||!item["runtimeRole"].is_string()||(item["runtimeRole"]!="executor"&&item["runtimeRole"]!="output"&&item["runtimeRole"]!="terminal"&&item["runtimeRole"]!="notebook"&&item["runtimeRole"]!="notebook-cell"&&item["runtimeRole"]!="timer"&&item["runtimeRole"]!="ide"&&item["runtimeRole"]!="graph"&&!containerRole(item["runtimeRole"].get<std::string>()))))throw std::invalid_argument("ITEM_RUNTIME_ROLE_INVALID");
+ if(item.contains("runtimeRole")&&(item.value("kind","")!="shape"||!item["runtimeRole"].is_string()||(item["runtimeRole"]!="executor"&&item["runtimeRole"]!="output"&&item["runtimeRole"]!="terminal"&&item["runtimeRole"]!="notebook"&&item["runtimeRole"]!="notebook-cell"&&item["runtimeRole"]!="timer"&&item["runtimeRole"]!="ide"&&item["runtimeRole"]!="logic-lab"&&item["runtimeRole"]!="graph"&&item["runtimeRole"]!="cad-3d"&&!containerRole(item["runtimeRole"].get<std::string>())&&!assemblyRole(item["runtimeRole"].get<std::string>()))))throw std::invalid_argument("ITEM_RUNTIME_ROLE_INVALID");
+ if(item.value("runtimeRole","")=="logic-lab"){
+  const auto invalid=[](){throw std::invalid_argument("ITEM_CIRCUIT_INVALID");};
+  if(!item.contains("circuit")||!item["circuit"].is_object())invalid();
+  const auto& c=item["circuit"];
+  auto bounded=[](const Json& obj,const char* field,int max){return obj.contains(field)&&obj[field].is_number_integer()&&obj[field]>=0&&obj[field]<=max;};
+  if(c.size()!=4||!bounded(c,"bits",16)||c["bits"]==0||!c.contains("time")||!c["time"].is_number_integer()||c["time"]<0||
+     !c.contains("nodes")||!c["nodes"].is_array()||c["nodes"].size()>64||!c.contains("frames")||!c["frames"].is_array()||c["frames"].size()>32||c.dump().size()>48000)invalid();
+  static const std::unordered_set<std::string> types={"IN","OUT","CLOCK","AND","OR","NOT","XOR","NAND","NOR","XNOR","BUFFER","FULL-ADDER","MUX","DFF"};
+  std::unordered_set<std::string> names;
+  const int mask=(1<<c["bits"].get<int>())-1;
+  std::size_t signals=0;
+  for(const auto& gate:c["nodes"]){
+   if(!gate.is_object()||gate.size()!=6||!gate.contains("id")||!gate["id"].is_string()||!gate.contains("type")||!gate["type"].is_string()||
+      !bounded(gate,"x",4000)||!bounded(gate,"y",3000)||!gate.contains("inputs")||!gate["inputs"].is_object()||gate["inputs"].size()>3)invalid();
+   const auto name=gate["id"].get<std::string>(),type=gate["type"].get<std::string>();
+   if(!types.count(type)||name.empty()||name.size()>16||!names.insert(name).second||
+      !bounded(gate,"value",type=="CLOCK"?1:mask)&&!(type=="DFF"&&gate.contains("value")&&gate["value"].is_null()))invalid();
+   for(const auto& source:gate["inputs"])if(!source.is_string()||source.get<std::string>().size()>24)invalid();
+   signals+=type=="FULL-ADDER"?2:1;
+  }
+  for(const auto& row:c["frames"]){
+   if(!row.is_array()||row.size()!=signals)invalid();
+   for(const auto& bit:row)if(!bit.is_null()&&(!bit.is_number_integer()||bit<0||bit>mask))invalid();
+  }
+ }else if(item.contains("circuit"))throw std::invalid_argument("ITEM_CIRCUIT_INVALID");
  validateContainerObject(item);
+ validateAssemblyObject(item);
+ validateCadObject(item);
  const bool graph=item.value("runtimeRole","")=="graph";
  if(graph||item.contains("graphMode")||item.contains("graphExpressions")||item.contains("graphView")){
   if(!graph)throw std::invalid_argument("ITEM_GRAPH_INVALID");
@@ -165,6 +288,17 @@ inline void validate(const Json& item){
   for(const auto& cell:item["columns"])if(!cell.is_string()||cell.get<std::string>().size()>4000)throw std::invalid_argument("ITEM_CHART_DATA_INVALID");
   for(const auto& row:item["rows"]){if(!row.is_array()||row.size()!=item["columns"].size())throw std::invalid_argument("ITEM_CHART_DATA_INVALID");for(const auto& cell:row)if(!cell.is_string()||cell.get<std::string>().size()>4000)throw std::invalid_argument("ITEM_CHART_DATA_INVALID");}
   if(item["columns"].dump().size()+item["rows"].dump().size()>300000)throw std::invalid_argument("ITEM_CHART_DATA_INVALID");
+ }
+ // Points a connector passes through, in order: t along its objects' centre line, x/y offset (FE connectors/waypoints.js).
+ if(item.contains("waypoints")){
+  const auto& points=item["waypoints"];
+  if(item.value("kind","")!="connector"||!points.is_array()||points.empty()||points.size()>32)throw std::invalid_argument("ITEM_WAYPOINTS_INVALID");
+  for(const auto& point:points){
+   if(!point.is_object()||point.size()!=3)throw std::invalid_argument("ITEM_WAYPOINTS_INVALID");
+   for(const auto* key:{"t","x","y"})if(!point.contains(key)||!point[key].is_number()||!std::isfinite(point[key].get<double>()))throw std::invalid_argument("ITEM_WAYPOINTS_INVALID");
+   const double t=point["t"].get<double>();
+   if(t<0||t>1||std::abs(point["x"].get<double>())>100||std::abs(point["y"].get<double>())>100)throw std::invalid_argument("ITEM_WAYPOINTS_INVALID");
+  }
  }
  if(item.contains("bendPoints")){
   const auto& points=item["bendPoints"];const int count=item.value("bendPointCount",1);
@@ -298,9 +432,9 @@ inline Mutation prepare(const Json& operations,const std::function<std::optional
    if(!old.is_null()&&old.value("kind","")!=item.value("kind",""))throw std::invalid_argument("ITEM_KIND_INVALID");
    const bool output_only=action=="patch"&&old.is_object()&&old.value("runtimeRole","")=="output"&&patch.size()==1&&patch.contains("runtimeResults")&&unset.empty();
    const bool state_only=!operation.contains("notebook_edits")&&action=="patch"&&old.is_object()&&agora::shared::runtimeTarget(old)&&patch.size()==1&&patch.contains("runtimeState")&&unset.empty();
-   // Members who may execute mirror what the canvas VM reports into container and network objects.
+   // Members who may execute mirror what the canvas VM or cluster reports into container, network and Kubernetes objects.
    const bool vm_state_only=!operation.contains("notebook_edits")&&!operation.contains("text_edits")&&action=="patch"&&old.is_object()&&containerRole(old.value("runtimeRole",std::string()))&&patch.size()+unset.size()==1&&
-    [&]{for(const char* field:{"containerState","imageState","networkState"})if(patch.contains(field)||(unset.size()==1&&unset[0]==field))return true;return false;}();
+    [&]{for(const char* field:{"containerState","imageState","networkState","kubeState"})if(patch.contains(field)||(unset.size()==1&&unset[0]==field))return true;return false;}();
    const bool notebook_only=!operation.contains("notebook_edits")&&action=="patch"&&old.is_object()&&old.value("runtimeRole","")=="notebook"&&patch.size()==1&&patch.contains("notebookResults")&&unset.empty();
    const bool notebook_cell_result_only=action=="patch"&&old.is_object()&&old.value("runtimeRole","")=="notebook-cell"&&patch.size()==1&&patch.contains("notebookResult")&&unset.empty();
    const bool result_delta_only=action=="patch"&&old.is_object()&&old.value("runtimeRole",std::string())=="notebook"&&operation.contains("notebook_results")&&patch.empty()&&unset.empty();

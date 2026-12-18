@@ -327,7 +327,27 @@ public class CanvasRuntimeService {
         return exchange(Map.of("canvasId", canvasId, "action", "container", "request", request));
     }
 
-/** Live resource use of a canvas VM; the manager never boots a stopped VM for it. */
+    public Map<String,Object> paas(Integer canvasId, String operation, String objectId, Map<String,Object> app) {
+        var request = new java.util.LinkedHashMap<String,Object>();
+        request.put("operation", operation);
+        request.put("container", containerId(objectId));
+        if ("paas_deploy".equals(operation) || "paas_scale".equals(operation)) {
+            var fields = "paas_scale".equals(operation) ? java.util.Set.of("instances")
+                    : java.util.Set.of("image","port","route","memory","env","instances");
+            if (app == null || !fields.equals(app.keySet()) || !(app.get("instances") instanceof Integer count)
+                    || count < 0 || count > 12) throw invalidContainer("앱 설정과 인스턴스 수를 확인하세요.");
+            if ("paas_deploy".equals(operation) && (!(app.get("image") instanceof String image) || image.length()>255
+                    || !(app.get("env") instanceof String env) || env.length()>8192
+                    || !(app.get("port") instanceof Integer port) || port<1 || port>65535
+                    || !(app.get("route") instanceof Integer route) || route<1024 || route>65535
+                    || !(app.get("memory") instanceof Integer memory) || memory<32 || memory>2048))
+                throw invalidContainer("이미지, 환경 변수, 포트 및 메모리를 확인하세요.");
+            request.put("spec", app);
+        }
+        return exchange(Map.of("canvasId",canvasId,"action","container","request",request));
+    }
+
+    /** Live resource use of a canvas VM; the manager never boots a stopped VM for it. */
     public Map<String, Object> metrics(Integer canvasId, Long since, Boolean detail) {
         var request = new java.util.LinkedHashMap<String, Object>();
         if (since != null) {
@@ -360,15 +380,61 @@ public class CanvasRuntimeService {
         return command;
     }
 
+    private static final int MAX_BUILD_BYTES = 384 * 1024;
+
+    private static boolean isDockerfile(Object value) {
+        return value instanceof String text && !text.isBlank() && text.getBytes(StandardCharsets.UTF_8).length <= 65536;
+    }
+
+    /** Texts by relative path; the VM checks the paths again. Returns their size. */
+    private static int putBuildFiles(Map<String, Object> spec, Object value) {
+        if (value == null) return 0;
+        if (!(value instanceof Map<?, ?> files) || files.size() > 80) throw invalidContainer("빌드 파일은 80개까지 넣을 수 있습니다.");
+        var texts = new java.util.LinkedHashMap<String, Object>();
+        long bytes = 0;
+        for (var file : files.entrySet()) {
+            if (!(file.getKey() instanceof String path) || path.isBlank() || path.length() > 200 || path.startsWith("/")
+                    || java.util.Arrays.asList(path.split("/", -1)).stream().anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."))
+                    || !(file.getValue() instanceof String text))
+                throw invalidContainer("빌드 파일 이름을 확인하세요.");
+            bytes += text.getBytes(StandardCharsets.UTF_8).length;
+            if (bytes > MAX_BUILD_BYTES) throw invalidContainer("빌드 파일은 모두 합쳐 384KB 이하여야 합니다.");
+            texts.put(path, text);
+        }
+        spec.put("files", texts);
+        return (int) bytes;
+    }
+
     private static Map<String, Object> containerImage(Map<String, Object> image) {
         if (image == null) throw invalidContainer("컨테이너에 이미지 객체를 연결하세요.");
         Object source = image.get("source");
         if ("registry".equals(source) && image.get("reference") instanceof String reference
                 && !reference.isBlank() && reference.length() <= 255 && image.size() == 2)
             return Map.of("source", "registry", "reference", reference);
-        if ("dockerfile".equals(source) && image.get("dockerfile") instanceof String dockerfile
-                && !dockerfile.isBlank() && dockerfile.getBytes(StandardCharsets.UTF_8).length <= 65536 && image.size() == 2)
-            return Map.of("source", "dockerfile", "dockerfile", dockerfile);
+        if ("dockerfile".equals(source) && isDockerfile(image.get("dockerfile"))
+                && Set.of("source", "dockerfile", "files", "requires", "owner").containsAll(image.keySet())) {
+            var spec = new java.util.LinkedHashMap<String, Object>(Map.of("source", "dockerfile", "dockerfile", image.get("dockerfile")));
+            // Code objects that the Dockerfile copies, and the images it starts from (compilers, packages).
+            int bytes = putBuildFiles(spec, image.get("files"));
+            if (image.get("owner") != null) {
+                if (!(image.get("owner") instanceof String owner)) throw invalidContainer("빌드 요청을 확인하세요.");
+                spec.put("owner", containerId(owner));
+            }
+            if (image.get("requires") != null) {
+                if (!(image.get("requires") instanceof java.util.List<?> stages) || stages.size() > 4) throw invalidContainer("빌드 요청을 확인하세요.");
+                var requires = new java.util.ArrayList<Map<String, Object>>();
+                for (Object raw : stages) {
+                    if (!(raw instanceof Map<?, ?> stage) || !Set.of("dockerfile", "files").containsAll(stage.keySet()) || !isDockerfile(stage.get("dockerfile")))
+                        throw invalidContainer("빌드 요청을 확인하세요.");
+                    var entry = new java.util.LinkedHashMap<String, Object>(Map.of("dockerfile", stage.get("dockerfile")));
+                    bytes += putBuildFiles(entry, stage.get("files"));
+                    requires.add(entry);
+                }
+                spec.put("requires", requires);
+            }
+            if (bytes > MAX_BUILD_BYTES) throw invalidContainer("빌드 파일은 모두 합쳐 384KB 이하여야 합니다.");
+            return spec;
+        }
         throw invalidContainer("이미지는 레지스트리 이름 또는 64KB 이하의 Dockerfile로 지정하세요.");
     }
 
