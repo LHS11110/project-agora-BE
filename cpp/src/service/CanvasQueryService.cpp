@@ -2,6 +2,7 @@
 #include "service/CanvasQueryService.hpp"
 #include "service/CanvasQueryRules.hpp"
 #include "service/CanvasSettingsService.hpp"
+#include "service/RuntimeEnvironment.hpp"
 #include "service/CanvasPublicEnrollment.hpp"
 #include "service_memory/CanvasSnapshotMemory.hpp"
 #include "service_memory/CanvasServiceMemory.hpp"
@@ -314,6 +315,10 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             if(event.contains("stdin")){
                 if(!event["stdin"].is_string()||event["stdin"].get_ref<const std::string&>().size()>65536)throw std::invalid_argument("RUNTIME_REQUEST_INVALID");
                 manager_request["stdin"]=event["stdin"];
+            }
+            if(action=="execute"&&event.contains("env")){
+                if(!agora::runtime::validEnvironment(event["env"]))throw std::invalid_argument("RUNTIME_REQUEST_INVALID");
+                if(!event["env"].empty())manager_request["env"]=event["env"];
             }
             if(action=="execute"&&on_output)manager_request["stream"]=true;
         }

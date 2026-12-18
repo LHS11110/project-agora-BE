@@ -68,28 +68,16 @@ class AgoraClient:
     def complete_mfa(self,challenge,code):
         data=self.request("POST","/api/auth/mfa/verify",json={"challengeToken":challenge,"code":code})
         self._token=data["accessToken"];return data["user"]
-    @classmethod
-    def from_bot(cls,token,**kwargs):
-        if not token.startswith("agora_bot_"):raise ValueError("Expected a bot credential")
-        return cls(token=token,**kwargs)
-    @classmethod
-    def from_bot_file(cls,path,**kwargs):
-        from .credentials import load_bot_credentials
-        saved=load_bot_credentials(path)
-        kwargs.setdefault("base_url",saved["base_url"])
-        client=cls.from_bot(saved["token"],**kwargs)
-        client.bot_canvas_id=saved["bot"]["canvas_id"]
-        return client
     def me(self):return self.request("GET","/api/auth/me")
     def canvases(self,name=None):return self.request("GET","/api/canvases",params={"name":name} if name is not None else None)
     def create_canvas(self,name,*,description="",visibility="private",password=None):
         return self.request("POST","/api/canvases",json={"canvasName":name,"description":description,"visibility":visibility,"canvasPassword":password})
     def delete_canvas(self,canvas_id):return self.request("DELETE",f"/api/canvases/{int(canvas_id)}")
-    def canvas(self,canvas_id,*,password=None,timeout=30):
+    def _session_class(self):
+        """The session canvas() opens. Packages built on the SDK return their own CanvasSession."""
         from .session import CanvasSession
-        session=CanvasSession(self,int(canvas_id),password=password,timeout=timeout)
+        return CanvasSession
+    def canvas(self,canvas_id,*,password=None,timeout=30):
+        session=self._session_class()(self,int(canvas_id),password=password,timeout=timeout)
         self._sessions.add(session)
         return session
-    def bots(self,canvas_id):return self.request("GET",f"/api/canvases/{int(canvas_id)}/bots")
-    def revoke_bot(self,canvas_id,bot_id):return self.request("DELETE",f"/api/canvases/{int(canvas_id)}/bots/{int(bot_id)}")
-    def rotate_bot(self,canvas_id,bot_id):return self.request("POST",f"/api/canvases/{int(canvas_id)}/bots/{int(bot_id)}/rotate")

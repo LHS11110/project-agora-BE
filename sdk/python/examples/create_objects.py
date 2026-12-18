@@ -22,8 +22,7 @@ def main():
     if not bot_token and not user_token:
         parser.error("AGORA_BOT_TOKEN 또는 AGORA_USER_TOKEN을 환경변수로 설정하세요.")
 
-    client = (AgoraClient.from_bot(bot_token, base_url=base_url) if bot_token
-              else AgoraClient(base_url, token=user_token))
+    client = AgoraClient(base_url, token=bot_token or user_token)
     with client:
         with client.canvas(args.canvas_id, password=os.getenv("AGORA_CANVAS_PASSWORD")) as canvas:
             rectangle_id = canvas.create({

@@ -87,7 +87,7 @@ class PresenceConnection:
             self._socket.send(wire)
 
     def send_control(self, event):
-        if event.get('type') not in ('rtc_list','rtc_signal'):
+        if event.get('type') not in ('rtc_list','rtc_signal','rtc_media_config','voice_state','sfu_signal'):
             raise ValueError('Unsupported presence control event')
         if not self.connected: raise Disconnected('Presence is not connected')
         self._send(event)
@@ -120,6 +120,12 @@ class PresenceConnection:
                 peer = event.get('peer')
                 if isinstance(peer,dict) and isinstance(peer.get('peer_id'),str) and peer['peer_id']!=self._peer_id:
                     self._peers[peer['peer_id']] = copy.deepcopy(peer)
+            elif kind == 'voice_state':
+                peer = self._peers.get(event.get('peer_id'))
+                if peer is not None:
+                    peer.update(voice_active=bool(event.get('active')), voice_muted=bool(event.get('muted')),
+                                voice_channel=event.get('channel') or 'general',
+                                screen_sharing=bool(event.get('screen_sharing')))
             elif kind == 'rtc_peer_left':
                 self._peers.pop(event.get('peer_id'),None)
             elif kind == 'canvas_relay':

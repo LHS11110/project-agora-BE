@@ -46,40 +46,16 @@ with AgoraClient("https://frelog.p-e.kr") as client:
 
 익명 접속은 불가능합니다. 사용자/봇 모두 캔버스 읽기 권한이 필요하고, 생성·수정·삭제는 쓰기 권한, 실행은 실행 권한이 필요합니다. 객체별 그룹과 잠금도 기존 서버에서 검증합니다. 로그인 토큰은 기존 정책대로 IP에 묶이므로 같은 네트워크에서 발급받아 사용하세요. MFA를 우회하지 않습니다.
 
-## 봇 참여자 생성과 접속
+## 봇 참여자
 
-캔버스 소유자·관리자 그룹 사용자만 봇을 생성할 수 있습니다. 봇 자체는 다른 봇을 생성할 수 없습니다.
+봇 생성·토큰 관리, 자격 증명 파일, 통화 채널 음성 송출은 별도 패키지 [`agora-canvas-bot`](https://github.com/LHS11110/project-agora-Bot)에 있습니다(0.2.0부터 분리). 이미 발급받은 봇 토큰은 `AgoraClient(token=...)`에 그대로 넣어 이 SDK의 객체·동기화·채팅 기능에 쓸 수 있습니다.
 
-```python
-import os
-from agora_canvas import AgoraClient
-
-with AgoraClient(token=os.environ["AGORA_USER_TOKEN"]) as owner:
-    with owner.canvas(2053) as canvas:
-        created = canvas.create_bot("문서 정리")
-        # 전용 계정을 만든 뒤 기존 participant_add API로 초대합니다.
-        # 생성 토큰은 이 응답에서만 공개되므로 비밀 저장소에 보관하세요.
-        bot_token = created["token"]
-        bot_id = created["bot"]["user_id"]
-
-with AgoraClient.from_bot(bot_token) as bot:
-    with bot.canvas(2053) as canvas:
-        note = canvas.create({"kind":"note", "text":"자동 작성", "x":.4, "y":.3,
-                              "width":.15, "height":.12, "permission":"default"})
-        canvas.set_text(note, "변경된 내용")
-        print(canvas.items[note])
-```
-
-봇은 생성된 캔버스에만 접근할 수 있고, 초대된 초기 그룹의 읽기·쓰기·실행 권한을 따릅니다. 비밀번호가 있는 캔버스에는 봇도 비밀번호가 필요합니다. 서버에는 256비트 비밀값의 SHA-256 해시만 저장하며 일반 계정 로그인은 금지됩니다. 메일은 실제 메일이 아닌 내부 서비스 계정 식별자입니다. 토큰을 객체·채팅·Git에 저장하지 마세요.
-
-```python
-owner.bots(2053)                       # 토큰 없는 봇 목록
-rotated = owner.rotate_bot(2053, bot_id) # 새 토큰을 한 번 반환, 기존 토큰 폐기
-with owner.canvas(2053) as canvas:
-    canvas.revoke_bot(bot_id)           # 참여자 제거로 연결 종료 + 자격 증명 폐기
-```
-
-직접 `owner.revoke_bot(...)` HTTP 호출만 하면 새 HTTP 인증은 즉시 거부되며 이미 열린 WSS는 최대 60초의 접속 임대가 끝날 때 종료됩니다. 즉시 참여자 제거까지 하려면 `CanvasSession.revoke_bot()`을 쓰세요. 봇 접속 임대는 SDK가 자동 갱신합니다. 생성자 탈퇴·정지는 새 봇 인증도 차단합니다.
+| 0.1.5까지 (`agora_canvas`) | 이제 (`agora_bot`) |
+| --- | --- |
+| `AgoraClient.from_bot`, `from_bot_file` | `BotClient.from_bot`, `from_bot_file` |
+| `client.bots`, `rotate_bot`, `revoke_bot` | `BotClient`의 같은 메서드 |
+| `canvas.create_bot`, `revoke_bot` | `BotClient`로 연 캔버스의 같은 메서드 |
+| `agora_canvas.credentials` | `agora_bot.credentials` |
 
 ## 객체·연결·실시간 이벤트
 
@@ -113,7 +89,7 @@ canvas.execute("python", "print(input())", stdin="hello\n")
 `client.canvas(id).connect()` 또는 `with client.canvas(id)`는 객체 동기화 연결과 참여자 채널을 자동으로 엽니다. 캔버스 연결에서 받은 증명값으로 두 채널을 묶으며, 브라우저 접속자 목록에도 표시됩니다. 같은 동작이 일반 사용자 토큰과 봇 토큰에 모두 적용됩니다. 봇은 지정된 캔버스의 초대·그룹 권한을 따릅니다.
 
 ```python
-with AgoraClient.from_bot(os.environ["AGORA_BOT_TOKEN"]) as client:
+with AgoraClient(token=os.environ["AGORA_BOT_TOKEN"]) as client:
     with client.canvas(2053) as canvas:
         print(canvas.peer_id, canvas.presence_connected, canvas.peers)
         canvas.send_cursor(.25, .35)
@@ -136,9 +112,21 @@ with AgoraClient.from_bot(os.environ["AGORA_BOT_TOKEN"]) as client:
 
 `next_event()`에서 `rtc_peers`, `rtc_peer_joined`, `rtc_peer_left`, `canvas_relay`(cursor/laser/editor_presence), 객체 변경, 채팅·댓글, 권한 변경 이벤트를 받을 수 있습니다. 객체 데이터는 `canvas.items`에서 확인하고 `canvas_commit`의 `author_id`로 변경자를 구분합니다. 커서의 선택 영역은 `send_cursor(..., selection={"start":{"x":0,"y":0},"end":{"x":.2,"y":.2}})`로 전송합니다. 편집 상태는 해당 객체를 읽을 수 있는 참여자에게만 보내며, 객체 데이터의 읽기·쓰기 권한은 서버가 계속 검사합니다.
 
-끊어진 채널과 만료된 접속 토큰은 자동 재접속하고 새 증명값으로 다시 묶습니다. 객체 변경은 기존 저장 영수증으로 복구하지만 오래된 커서·레이저는 재전송하지 않습니다. 종료하면 두 채널을 정리합니다. 브로커 채널 이름에 rtc가 들어가지만 이 모듈이 WebRTC 미디어/P2P 통화를 자동 시작하지는 않습니다. `rtc_signal`이 자신에게 도착하면 이벤트로 받을 수 있고, 별도 통화 구현은 `publish()`로 signaling을 보낼 수 있습니다.
+끊어진 채널과 만료된 접속 토큰은 자동 재접속하고 새 증명값으로 다시 묶습니다. 객체 변경은 기존 저장 영수증으로 복구하지만 오래된 커서·레이저는 재전송하지 않습니다. 종료하면 두 채널을 정리합니다. 통화에는 연결하지 않습니다.
 
 커서는 참여자별 최신 값으로 합치고 객체 이벤트와 다른 큐를 사용하므로 커서가 객체 변경 알림을 밀어내지 않습니다. 객체 이벤트 큐 한도(256개)를 넘으면 `event_overflow`로 누락 수를 알립니다. `.items`는 계속 갱신되므로 이것은 무제한 이벤트 로그가 아닙니다. 필요하면 `refresh()`로 현재 상태를 확인하세요.
+
+## 채팅 채널
+
+기본 채널 ID는 `general`입니다. 추가 채널은 `canvas.channels`에서 `channelType`이 `text`인 객체의 ID를 사용합니다. 서버가 계정과 그룹 권한을 확인합니다.
+
+| 호출 | 동작 |
+| --- | --- |
+| `canvas.send_chat(text, channel="general")` | UTF-8 4096바이트 이내의 메시지 전송 |
+| `canvas.chat_history(channel, limit=50, before=sequence)` | 지정 순번보다 이전 메시지 조회. 최신 페이지는 before 생략 |
+| `canvas.next_event(timeout=5)` | 채팅, 참여자 상태 등 수신 |
+
+채팅 수신 시 이벤트의 `type == "chat"`과 `object_id`를 확인하세요. 기본 채팅은 `object_id` 없이 `room_id == "general"`입니다. 객체 댓글도 같은 이벤트를 사용하므로 채널 ID를 대조하세요. 본인이 보낸 메시지도 수신할 수 있습니다. 누락된 메시지는 `chat_history` 결과의 `messages`로 확인합니다. 통화 채널에 참여한 사람은 `canvas.peers`의 `voice_active`, `voice_channel`로 알 수 있습니다.
 
 ## 설정과 권한
 

@@ -107,6 +107,11 @@ class PresenceNetworkTests(unittest.TestCase):
                 self.send(sock,{'type':'init_items','sync_protocol':2,'sync_user_id':7,'revision':0,'accepted_count':0,'client_id':client,'items':{},'groups':['default'],'write_groups':['default'],'rtc_canvas_connection_id':connection,'rtc_canvas_connection_hash':proof})
                 for raw in sock:
                     event=json.loads(raw)
+                    if event.get('type') == 'chat':
+                        self.send(sock, dict(type='event_ack', ok=True, request_id=event['request_id']))
+                        with self.lock:
+                            for member in self.data.values():
+                                self.send(member, dict(event, sender='participant', sequence=1))
                     if event.get('type')=='canvas_sync':self.send(sock,{'type':'canvas_snapshot','sync_protocol':2,'sync_user_id':7,'revision':0,'accepted_count':0,'client_id':client,'items':{}})
             else:
                 self.send(sock,{'type':'rtc_ready'});join=json.loads(sock.recv(timeout=5))
@@ -138,6 +143,21 @@ class PresenceNetworkTests(unittest.TestCase):
         client.request=lambda *args,**kwargs:{'ws_port':8002,'canvas_access_token':'test-access'}
         self.clients.append(client)
         return client.canvas(42,timeout=5).connect()
+    def test_channel_chat_between_participants(self):
+        a, b = self.session(), self.session()
+        self.assertTrue(a.send_chat('안녕', 'text1')['ok'])
+
+        def received():
+            event = b.next_event(.1)
+            if not event or event['type'] != 'chat':
+                return False
+            self.assertEqual(event['object_id'], 'text1')
+            self.assertEqual(event['text'], '안녕')
+            self.assertEqual(event['room_id'], 'general')
+            return True
+
+        wait_for(received)
+
     def test_two_tls_connections_are_bound_and_presence_relays_bidirectionally(self):
         a=self.session();b=self.session();wait_for(lambda:len(a.peers)==len(b.peers)==1)
         self.assertEqual(self.verified,2);self.assertTrue(a.presence_connected)

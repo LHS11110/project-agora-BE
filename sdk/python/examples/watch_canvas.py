@@ -13,7 +13,7 @@ def main():
     token=os.environ.get('AGORA_BOT_TOKEN') or os.environ.get('AGORA_USER_TOKEN')
     if not token:parser.error('Set AGORA_BOT_TOKEN or AGORA_USER_TOKEN')
     options={'base_url':os.environ.get('AGORA_URL','https://frelog.p-e.kr')}
-    client=AgoraClient.from_bot(token,**options) if token.startswith('agora_bot_') else AgoraClient(token=token,**options)
+    client=AgoraClient(token=token,**options)
     try:
         with client,client.canvas(args.canvas_id,password=os.environ.get('AGORA_CANVAS_PASSWORD')) as canvas:
             print('Connected:',canvas.peer_id,'participants:',len(canvas.peers)+1,flush=True)

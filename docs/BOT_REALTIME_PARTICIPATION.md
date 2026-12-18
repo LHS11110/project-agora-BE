@@ -8,7 +8,7 @@ SDK 0.1.4부터 봇과 사용자 계정은 객체 채널과 참여 채널을 함
 - 토큰 만료와 연결 장애: 두 채널을 새 인증과 연결 증명으로 복구. 저장 요청은 기존 영수증으로 확인하고 일시적 이벤트는 재전송하지 않는다.
 - 커서는 참여자별 최신 위치를 합치며 객체 이벤트와 큐를 분리한다. 객체 이벤트 큐 초과는 `event_overflow`로 알리고 `items`는 최신 상태를 유지한다.
 
-WebRTC 통화나 P2P 미디어 연결은 자동 생성하지 않는다. 커서 좌표는 SDK의 정규화된 캔버스 좌표를 사용한다. 실행 예제는 `sdk/python/examples/watch_canvas.py`에 있다.
+채널 목록은 `canvas.channels`, 메시지 전송과 기록 조회는 `send_chat`, `chat_history`를 사용한다. `join_voice`를 호출하면 선택한 통화 채널에 입장해 로컬 오디오 파일을 송출할 수 있다. `join_voice`와 봇 생성·관리는 [project-agora-Bot](https://github.com/LHS11110/project-agora-Bot) 저장소의 `agora-canvas-bot` 패키지에 있고, 채팅은 [Python SDK](../sdk/python/README.md#채팅-채널)에 있다. WebRTC 통화는 자동 생성하지 않는다. 커서 좌표는 SDK의 정규화된 캔버스 좌표를 사용한다. 실행 예제는 `sdk/python/examples/watch_canvas.py`에 있다.
 
 ## 검증 (2026-11-04)
 

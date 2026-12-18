@@ -49,6 +49,8 @@ class CanvasSession:
     def _presence_lost(self):
         with self._cv:self._ready=False;self._cv.notify_all()
         self._presence_reconnect.set()
+    def _connection_lost(self):
+        """Called before the session reconnects. For packages built on the SDK."""
     def _presence_event(self,event):
         if event.get('type')=='canvas_access_revoked':self._handle(event);return
         with self._cv:
@@ -192,6 +194,7 @@ class CanvasSession:
                     for key,value in self._waiters.items():
                         if value is None:self._waiters[key]=Disconnected("Connection changed before the response; inspect current state before retrying")
                     self._cv.notify_all()
+                self._connection_lost()
                 self._presence.close()
                 if self._socket:self._socket.close()
                 delay=.2
@@ -307,29 +310,6 @@ class CanvasSession:
         return self._request({"type":"canvas_settings_update","field":field,"expected_revision":settings["settings_revision"],"value":value,**fields})["settings"]
     def invite(self,nickname,tag_number):return self.update_settings("participant_add",nickname=nickname,tag_number=tag_number)
     def remove_participant(self,nickname,tag_number):return self.update_settings("participant_remove",nickname=nickname,tag_number=tag_number)
-    def create_bot(self,name,*,token_file=None):
-        if token_file is not None:
-            from pathlib import Path
-            destination=Path(token_file).expanduser()
-            if destination.exists() or destination.is_symlink():raise FileExistsError("Credential file already exists")
-        created=self.client.request("POST",f"/api/canvases/{self.canvas_id}/bots",json={"name":name})
-        bot=created["bot"]
-        try:
-            self.invite(bot["nickname"],bot["tag_number"])
-            if token_file is not None:
-                from .credentials import save_bot_credentials
-                save_bot_credentials(token_file,created,base_url=self.client.base_url)
-        except Exception:
-            try:self.client.revoke_bot(self.canvas_id,bot["user_id"])
-            except Exception:pass
-            raise
-        return created
-    def revoke_bot(self,bot_id):
-        bot=next((b for b in self.client.bots(self.canvas_id) if b["user_id"]==bot_id),None)
-        if bot:
-            participants=self.settings()["participants"]
-            if any(p["nickname"]==bot["nickname"] and p["tag_number"]==bot["tag_number"] for p in participants):self.remove_participant(bot["nickname"],bot["tag_number"])
-        return self.client.revoke_bot(self.canvas_id,bot_id)
     def execute(self,language,code,*,stdin=None):
         body={"language":language,"code":code,"passwordGrant":self._password_grant}
         if stdin is not None:body["stdin"]=stdin
@@ -374,6 +354,35 @@ class CanvasSession:
         if kind in ('rtc_list','rtc_signal'):return self._presence.send_control(event)
         with self._cv:self._wait(lambda:self._ready)
         self._send(event)
+    @property
+    def channels(self):
+        """Visible custom channels keyed by object ID. General is implicit."""
+        with self._cv:
+            return {key: copy.deepcopy(item) for key, item in self._items.items()
+                    if item.get('kind') == 'channel' and item.get('channelType') in ('text', 'voice')}
+
+    @staticmethod
+    def _chat_target(channel):
+        if not isinstance(channel, str) or not channel.strip():
+            raise ValueError("Expected channel object ID or general")
+        return {"room_id": "general", **({"object_id": channel} if channel != "general" else {})}
+
+    def send_chat(self, text, channel="general"):
+        """Send as the authenticated participant. Chat broadcasts arrive via next_event."""
+        if not isinstance(text, str) or not text.strip() or len(text.encode()) > 4096:
+            raise ValueError("Expected nonblank text of at most 4096 UTF-8 bytes")
+        return self._request({"type": "chat", **self._chat_target(channel), "text": text})
+
+    def chat_history(self, channel="general", *, limit=50, before=None):
+        request = {"type": "chat_history", **self._chat_target(channel), "limit": limit}
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("Expected positive page size")
+        if before is not None:
+            if type(before) is not int or before <= 1:
+                raise ValueError("Expected sequence greater than one")
+            request["to_sequence"] = before - 1
+        return self._request(request)
+
     def send_event(self,event):
         """Other existing broker APIs (chat, comments, mentions, cursors, etc.)."""
         if event.get('type') in ('cursor','laser','editor_presence','canvas_relay','rtc_list','rtc_signal'):return self.publish(event)
