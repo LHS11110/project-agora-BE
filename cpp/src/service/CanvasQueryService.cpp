@@ -275,7 +275,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
         const auto language=event.value("language",std::string("python"));
         const auto code=event.value("code",std::string());
         if(!validQueryItemId(object_id)||code.size()>65536||
-           (language!="python"&&language!="javascript"&&language!="c"&&language!="cpp"&&language!="bash"&&language!="java"&&language!="lean4"))
+           (language!="python"&&language!="javascript"&&language!="c"&&language!="cpp"&&language!="bash"&&language!="java"&&language!="rust"&&language!="lean4"))
             throw std::invalid_argument("RUNTIME_REQUEST_INVALID");
 
         Json manager_request{{"canvasId",runtimeTargetId(scope, id)},{"code",code}};

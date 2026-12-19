@@ -116,7 +116,7 @@ inline void validateCadObject(const Json& item){
   if(view.contains("target")&&!view["target"].is_null()&&!cadVector(view["target"]))bad();
  }
 }
-inline bool assemblyRole(const std::string& role){return role=="assembler"||role=="conveyor"||role=="placer";}
+inline bool assemblyRole(const std::string& role){return role=="assembler"||role=="conveyor"||role=="storage-bin"||role=="placer";}
 inline void validateAssemblyObject(const Json& item){
  const auto role=item.value("runtimeRole",std::string());
  const auto bad=[]{throw std::invalid_argument("ITEM_ASSEMBLY_INVALID");};
@@ -136,6 +136,7 @@ inline void validateAssemblyObject(const Json& item){
  if(item.contains("assemblyProduct")){
   const auto& product=item["assemblyProduct"];
   if(assemblyRole(role)||!product.is_object()||product.dump().size()>16384||!product.contains("stage")||!product["stage"].is_string())bad();
+  if(product.contains("carrier")&&!text(product["carrier"],128))bad();
   const auto stage=product["stage"].get<std::string>();
   if(stage!="review"&&stage!="revise"&&stage!="placed")bad();
   if(!product.contains("assembler")||!text(product["assembler"],128)||!product.contains("order")||!text(product["order"],40))bad();

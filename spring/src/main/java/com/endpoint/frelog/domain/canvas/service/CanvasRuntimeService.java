@@ -31,7 +31,7 @@ import java.util.Set;
 @Service
 public class CanvasRuntimeService {
     private static final Logger log = LoggerFactory.getLogger(CanvasRuntimeService.class);
-    private static final Set<String> LANGUAGES = Set.of("python", "javascript", "c", "cpp", "bash", "java", "lean4");
+    private static final Set<String> LANGUAGES = Set.of("python", "javascript", "c", "cpp", "bash", "java", "rust", "lean4");
     private static final int MAX_CODE_BYTES = 65536;
     private static final int MAX_RESPONSE_BYTES = 400000;
     private final ObjectMapper json = new ObjectMapper();

@@ -142,11 +142,12 @@ void operations(){
  auto assembler=shape;assembler["runtimeRole"]="assembler";assembler["assemblyLanguage"]="python";
  assembler["assemblyOrders"]=Json::array({{{"id","o1"},{"task","sum a list"},{"status","waiting"},{"at",1},{"round",0}}});
  auto belt=shape;belt["runtimeRole"]="conveyor";belt["conveyorSpeed"]=240;
+ auto storage=shape;storage["runtimeRole"]="storage-bin";
  auto placer=shape;placer["runtimeRole"]="placer";placer["layoutMode"]="grid";placer["layoutColumns"]=3;placer["layoutGap"]=24;placer["layoutFit"]=true;
  Json product={{"kind","text"},{"renderMode","code"},{"text","print(1)"},{"language","python"},{"x",0.5},{"y",0.1},{"width",0.26},{"permission","writers"}};
  Json transit={{"path",Json::array({Json::array({0.1,0.1}),Json::array({0.5,0.2})})},{"start",1},{"duration",900}};
  product["assemblyProduct"]={{"assembler","asm"},{"order","o1"},{"stage","placed"},{"transit",transit}};
- for(const auto& [id,object]:std::vector<std::pair<std::string,Json>>{{"asm",assembler},{"belt",belt},{"place",placer},{"made",product}})AGORA_CHECK(run(Json::array({{{"action","create"},{"id",id},{"patch",object}}})).items.contains(id));
+ for(const auto& [id,object]:std::vector<std::pair<std::string,Json>>{{"asm",assembler},{"belt",belt},{"storage",storage},{"place",placer},{"made",product}})AGORA_CHECK(run(Json::array({{{"action","create"},{"id",id},{"patch",object}}})).items.contains(id));
  for(const auto& [object,field,value]:std::vector<std::tuple<Json,std::string,Json>>{{belt,"assemblyOrders",Json::array()},{assembler,"conveyorSpeed",240},{belt,"conveyorSpeed",5000},{placer,"layoutMode","stack"},{placer,"layoutColumns",13},{placer,"layoutColumns",2.5},{placer,"layoutFit","yes"},{box,"layoutGap",10},
   {assembler,"assemblyOrders",Json::array({{{"id","o1"},{"task","x"},{"status","shipped"}}})},{assembler,"assemblyOrders",Json::array({{{"task","x"},{"status","waiting"}}})},{assembler,"assemblyProduct",product["assemblyProduct"]},{product,"assemblyProduct",{{"stage","done"},{"assembler","asm"},{"order","o1"}}}}){
   auto wrong=object;wrong[field]=value;reject(Json::array({{{"action","create"},{"id","bad-assembly"},{"patch",wrong}}}));

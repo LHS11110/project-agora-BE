@@ -75,7 +75,7 @@ bool validateRequest(const Json& input, bool stream, std::string& reason) {
         if (!hasOnlyKeys(input, {"canvasId", "scope", "userId", "settingsRevision", "objectId", "language", "code", "stdin", "stream"})
             || !input.contains("language") || !input["language"].is_string()) { reason = "코드 실행 요청 형식이 올바르지 않습니다."; return false; }
         const auto language = input["language"].get<std::string>();
-        if (language != "python" && language != "javascript" && language != "c" && language != "cpp" && language != "bash" && language != "java" && language != "lean4") {
+        if (language != "python" && language != "javascript" && language != "c" && language != "cpp" && language != "bash" && language != "java" && language != "rust" && language != "lean4") {
             reason = "지원하지 않는 실행 언어입니다."; return false;
         }
         if (input.contains("stdin") && (!input["stdin"].is_string() || input["stdin"].get_ref<const std::string&>().size() > 65536)) {
@@ -92,7 +92,7 @@ bool validateRequest(const Json& input, bool stream, std::string& reason) {
             reason = "사전 빌드 요청 형식이 올바르지 않습니다."; return false;
         }
         const auto language = input["language"].get<std::string>();
-        if (language != "python" && language != "javascript" && language != "c" && language != "cpp" && language != "bash" && language != "java" && language != "lean4") {
+        if (language != "python" && language != "javascript" && language != "c" && language != "cpp" && language != "bash" && language != "java" && language != "rust" && language != "lean4") {
             reason = "지원하지 않는 빌드 언어입니다."; return false;
         }
         return true;
