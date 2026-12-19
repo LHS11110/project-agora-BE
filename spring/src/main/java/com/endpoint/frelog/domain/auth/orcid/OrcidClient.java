@@ -1,4 +1,4 @@
-package com.endpoint.frelog.domain.irade;
+package com.endpoint.frelog.domain.auth.orcid;
 
 import org.springframework.stereotype.Component;
 import org.springframework.http.*;

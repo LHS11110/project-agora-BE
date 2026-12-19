@@ -9,7 +9,7 @@ import com.endpoint.frelog.domain.canvas.service.CanvasGroupPermissions;
 import com.endpoint.frelog.global.exception.CustomException;
 import com.endpoint.frelog.global.exception.ErrorCode;
 import com.endpoint.frelog.global.security.CustomUserDetails;
-import com.endpoint.frelog.global.security.JwtTokenProvider;
+import com.endpoint.frelog.domain.canvas.password.PasswordGrantService;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -29,16 +29,16 @@ import java.util.Map;
 public class CanvasRuntimeController {
     private final CanvasService canvases;
     private final CanvasRuntimeService runtime;
-    private final JwtTokenProvider tokens;
+    private final PasswordGrantService passwordGrants;
 
     private final KubernetesDeployments deployments;
 
-    public CanvasRuntimeController(CanvasService canvases, CanvasRuntimeService runtime, JwtTokenProvider tokens,
+    public CanvasRuntimeController(CanvasService canvases, CanvasRuntimeService runtime, PasswordGrantService passwordGrants,
                                    KubernetesDeployments deployments) {
         this.deployments = deployments;
         this.canvases = canvases;
         this.runtime = runtime;
-        this.tokens = tokens;
+        this.passwordGrants = passwordGrants;
     }
 
     public record ExecuteRequest(String language, String code, String passwordGrant, String stdin, String objectId) {
@@ -446,10 +446,8 @@ public class CanvasRuntimeController {
     }
 
     public CanvasDocument authorize(DocumentScope scope, Integer spaceId, String passwordGrant, CustomUserDetails user, String capability, String itemId) {
-        // The authoritative live canvas/workspace document checks current membership or public visibility.
-        CanvasDocument doc = scope == DocumentScope.CANVAS
-                ? (itemId == null ? canvases.getCanvasDocument(spaceId, user) : canvases.getCanvasItemDocument(spaceId, user, itemId))
-                : canvases.getItemDocument(scope, spaceId, user, itemId);
+        // The authoritative live canvas document checks current membership or public visibility.
+        CanvasDocument doc = itemId == null ? canvases.getCanvasDocument(spaceId, user) : canvases.getCanvasItemDocument(spaceId, user, itemId);
         return allowed(doc, scope, spaceId, passwordGrant, user, capability);
     }
 
@@ -461,10 +459,7 @@ public class CanvasRuntimeController {
         String hash = doc.getCanvasPasswordHash();
         long revision = doc.getPasswordRevision();
         if ("public".equals(doc.getVisibility()) && hash != null && !hash.isBlank()) {
-            boolean validGrant = scope == DocumentScope.CANVAS
-                    ? tokens.validateCanvasPasswordGrant(passwordGrant, user.getUserId(), spaceId, revision)
-                    : tokens.validatePasswordGrant(scope, passwordGrant, user.getUserId(), spaceId, revision);
-            if (!validGrant) {
+            if (!passwordGrants.accepts(scope, passwordGrant, user.getUserId(), spaceId, revision)) {
                 throw new CustomException(scope.passwordRequiredError());
             }
         }

@@ -72,6 +72,7 @@ class CanvasServiceTest {
     @Mock
     private com.endpoint.frelog.global.security.JwtTokenProvider jwtTokenProvider;
 
+    @Mock private com.endpoint.frelog.domain.canvas.password.PasswordGrantService passwordGrants;
     @Mock private com.endpoint.frelog.domain.canvas.runtime.RuntimeCleanupQueue runtimeCleanupQueue;
     @Mock private org.springframework.context.ApplicationEventPublisher events;
     @InjectMocks

@@ -181,9 +181,9 @@ public class AuthService {
 
     @Transactional(readOnly = true)
     public UserResponse getMe(String email) {
-        User user = (email!=null&&email.matches("irade-user:[0-9]+")?userRepository.findById(Long.parseLong(email.substring(11))):userRepository.findByEmail(email))
+        User user = (email!=null&&email.matches("orcid-user:[0-9]+")?userRepository.findById(Long.parseLong(email.substring(11))):userRepository.findByEmail(email))
                 .orElseThrow(() -> new CustomException(ErrorCode.USER_NOT_FOUND));
-        if(!user.isActive()||(email!=null&&email.startsWith("irade-user:")&&user.getOrcid()==null))throw new CustomException(ErrorCode.INVALID_TOKEN);
+        if(!user.isActive()||(email!=null&&email.startsWith("orcid-user:")&&user.getOrcid()==null))throw new CustomException(ErrorCode.INVALID_TOKEN);
 
         return UserResponse.from(user);
     }

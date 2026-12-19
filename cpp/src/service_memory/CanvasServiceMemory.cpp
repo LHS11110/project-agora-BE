@@ -315,7 +315,7 @@ return 'APPLIED'
 
 namespace {
 std::string spaceRedisKey(SpaceScope scope, int id) {
-    return (scope == SpaceScope::Workspace ? std::string("workspace:") : std::string("canvas:")) + std::to_string(id);
+    return std::string(spaceScopeWire(scope)) + ":" + std::to_string(id);
 }
 std::string fieldPath(const std::string& field) {
     return "$[" + nlohmann::json(field).dump() + "]";
@@ -331,7 +331,7 @@ std::optional<nlohmann::json> CanvasServiceMemory::loadCanvasSettings(int id) {
 }
 std::optional<nlohmann::json> CanvasServiceMemory::loadCanvasSettings(SpaceScope scope, int id) {
     static const std::vector<std::string> fields = {
-        "canvas-id", "workspace-id", "canvas-name", "workspace-name", "description",
+        "canvas-id", "canvas-name", "description",
         "visibility", "canvas-password-hash", "password-revision", "settings-revision",
         "admin-user-id", "people", "inner-group", "init-group", "group-permissions", "group-bits"
     };

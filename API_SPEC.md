@@ -14,7 +14,7 @@ The guest merges text documents before atomically replacing the actual file. Mut
 
 File contents and serialized Automerge documents are each limited to 128 KiB; requests are at most 700,000 bytes, responses below 400,000 bytes. Lists return 256 entries per page and reject directories exceeding 10,000 supported entries. Symlinks, special files and traversal paths are rejected. Binary stale writes return `FILE_CONFLICT`, old file generations return `FILE_REPLACED`, and old active VM agents return `WORKSPACE_AGENT_UPGRADE_REQUIRED` without restarting the VM.
 
-The matching web extension is `IRADE/agora-workspace`. Web worker origins may be explicitly allowed using `CORS_ALLOWED_ORIGIN_PATTERNS`, for example `https://*.ide.example.com:8080`. Existing exact `CORS_ALLOWED_ORIGINS` are preserved; origin patterns default to empty.
+Web worker origins may be explicitly allowed using `CORS_ALLOWED_ORIGIN_PATTERNS`, for example `https://*.ide.example.com:8080`. Existing exact `CORS_ALLOWED_ORIGINS` are preserved; origin patterns default to empty.
 
 이 문서는 현재 소스 코드의 Spring Boot API, C++ 제어 API, DB 기반 테스트 페이지 상태 조회와 캔버스 WebSocket 프로토콜을 기준으로 작성되었습니다.
 
@@ -216,19 +216,19 @@ Spring 오류는 다음 형태입니다.
 {"password":"캔버스 비밀번호"}
 ```
 
-비밀번호 확인에 성공하면 서버가 4시간짜리 `canvas_password_token`도 발급합니다. 같은 로그인 사용자와 캔버스, 현재 설정 revision에만 사용할 수 있습니다. 다음 접속부터는 비밀번호 대신 해당 토큰을 보냅니다. 토큰 재사용은 유효 기간을 연장하지 않습니다. 이전 세대의 30분 토큰은 거부하며, 비밀번호나 캔버스 설정이 변경된 뒤에는 기존 토큰을 사용할 수 없습니다.
+비밀번호 확인에 성공하면 서버가 `canvas_password_token`도 발급합니다. 같은 로그인 세션과 캔버스, 현재 비밀번호 revision에만 사용할 수 있습니다. 다음 접속부터는 비밀번호 대신 해당 토큰을 보내며, **응답마다 새 토큰이 재발급되므로 항상 마지막에 받은 토큰을 저장해 사용합니다.** 새 토큰이 사용된 뒤 60초가 지나 이전 토큰을 다시 보내면 탈취로 보고 인증을 폐기합니다. 이전 세대(`grantVersion` 2 이하) 토큰은 거부합니다.
 
 ```json
-{"canvas_password_token":"<4시간 비밀번호 확인 JWT>"}
+{"canvas_password_token":"<마지막에 받은 비밀번호 확인 JWT>"}
 ```
 
 비밀번호가 없는 캔버스는 본문을 생략하거나 `{}`를 보냅니다. 성공 응답:
 
 ```json
-{"server_id":5,"ws_port":"8002","canvas_access_token":"<canvas-jwt>","canvas_password_token":"<4시간 비밀번호 확인 JWT 또는 null>"}
+{"server_id":5,"ws_port":"8002","canvas_access_token":"<canvas-jwt>","canvas_password_token":"<새 비밀번호 확인 JWT 또는 null>"}
 ```
 
-WebSocket에는 `canvas_access_token`만 사용합니다. `canvas_password_token`은 비밀번호 재입력 생략용으로 브라우저 저장소에 보관되며, 최초 비밀번호 확인 시점부터 4시간 뒤 만료됩니다. 재사용이나 재접속으로 만료 시각이 연장되지 않습니다. 보호된 캔버스의 WebSocket 토큰도 이 인증의 남은 시간보다 오래 유효하지 않아, 만료되면 연결을 다시 인증해야 합니다. 서버 후보는 DB의 활성화 상태와 최근 15초 heartbeat로 찾고, C++ `GET /api/canvas/count`에서 실시간 활성 캔버스 수를 조회해 P2C로 선택합니다. 서버가 재기동 중이어서 후보를 찾지 못하면 `503 LB_001`을 반환하므로 클라이언트는 짧게 기다렸다가 접속 정보를 다시 요청할 수 있습니다. 활성 세션이 있는 캔버스의 할당 서버 heartbeat가 만료되면 다른 서버로 임의 재할당하지 않고 `409 CANVAS_006`을 반환합니다.
+WebSocket에는 `canvas_access_token`만 사용합니다. `canvas_password_token`은 비밀번호 재입력 생략용으로 브라우저 저장소에 보관되며, 재발급 시점부터 4시간(`PASSWORD_GRANT_IDLE_MS`) 동안 사용하지 않으면 만료됩니다. 비밀번호를 입력한 시점부터 30일(`PASSWORD_GRANT_MAX_MS`)을 넘길 수 없고 로그인 세션이 끝나면 함께 끝납니다. 보호된 캔버스의 WebSocket 토큰은 최대 1시간이며 이 인증의 남은 시간보다 오래 유효하지 않습니다. 만료 전에 `/access`를 다시 호출해 소켓에서 `auth_refresh`로 갱신합니다. 서버 후보는 DB의 활성화 상태와 최근 15초 heartbeat로 찾고, C++ `GET /api/canvas/count`에서 실시간 활성 캔버스 수를 조회해 P2C로 선택합니다. 서버가 재기동 중이어서 후보를 찾지 못하면 `503 LB_001`을 반환하므로 클라이언트는 짧게 기다렸다가 접속 정보를 다시 요청할 수 있습니다. 활성 세션이 있는 캔버스의 할당 서버 heartbeat가 만료되면 다른 서버로 임의 재할당하지 않고 `409 CANVAS_006`을 반환합니다.
 
 ## 3. 로드 밸런서·내부 API
 
@@ -340,7 +340,7 @@ Legacy API clients can use `POST /api/canvases/{canvasId}/runtime/build` with `l
 
 Successful settings writes no longer broadcast `server_reconnect`. For ordinary settings the broker updates the session revision and sends `canvas_settings_changed` directly, without reading all objects per participant. For ACL changes it serializes a server-only `canvas_access_refresh` for each data session, updates both canvas and RTC identities, then dispatches queued requests with their current identity. Clients receive `canvas_access_changed` with settings and read/write/execute/member groups. ACL changes additionally request a filtered snapshot on the same socket; name/description/password updates do not reload objects. RTC peer IDs and connection proofs remain intact. Sessions denied access receive `canvas_access_revoked` and close without retrying. The server-only refresh event is not accepted from public clients.
 
-Password grants use `password-revision` (default 0), separate from `settings-revision`. Unrelated settings changes retain the grant; password changes and visibility transitions that clear a password increment the password revision. Existing token expiry rules continue to apply.
+Password grants use `password-revision` (default 0), separate from `settings-revision`. Unrelated settings changes retain the grant; password changes and visibility transitions that clear a password increment the password revision. Grants are reissued on every `/access` call and tracked in `space_password_sessions`.
 
 Python SDK 0.1.3 supports live capability changes and terminal revocation notifications.
 

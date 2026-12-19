@@ -92,8 +92,8 @@ CanvasRedisAllocation RegistryServiceMemory::getOrAllocateRedisAndSetCached(int 
 }
 
 CanvasRedisAllocation RegistryServiceMemory::getOrAllocateRedisAndSetCached(SpaceScope scope, int canvasId, const std::string& cppServerIp, int cppServerPort) {
-    const std::string table = scope == SpaceScope::Workspace ? "workspace_info" : "canvas_info";
-    const std::string id_col = scope == SpaceScope::Workspace ? "workspace_id" : "canvas_id";
+    const std::string table = "canvas_info";
+    const std::string id_col = "canvas_id";
     const std::string scope_wire = std::string(spaceScopeWire(scope));
     const auto failedAllocation = [] {
         CanvasRedisAllocation allocation;
@@ -136,9 +136,8 @@ CanvasRedisAllocation RegistryServiceMemory::getOrAllocateRedisAndSetCached(Spac
         "      DECLARE @redis_candidates TABLE (candidate_order INT IDENTITY(1,1) NOT NULL PRIMARY KEY, redis_id INT NOT NULL, redis_ip NVARCHAR(50) NOT NULL, redis_port NVARCHAR(10) NOT NULL, cached_canvas_count BIGINT NOT NULL); "
         "      INSERT INTO @redis_candidates (redis_id, redis_ip, redis_port, cached_canvas_count) "
         "      SELECT candidate.redis_id, candidate.redis_ip, CONVERT(NVARCHAR(10), candidate.redis_port), "
-        // The load count is a balancing estimate across both canvases and workspaces, so avoid shared locks.
-        "             ((SELECT COUNT_BIG(*) FROM canvas_info ci WITH (NOLOCK) WHERE ci.redis_id = candidate.redis_id AND ci.is_cached = 1) + "
-        "              (SELECT COUNT_BIG(*) FROM workspace_info wi WITH (NOLOCK) WHERE wi.redis_id = candidate.redis_id AND wi.is_cached = 1)) "
+        // The load count is a balancing estimate, so avoid shared locks.
+        "             (SELECT COUNT_BIG(*) FROM canvas_info ci WITH (NOLOCK) WHERE ci.redis_id = candidate.redis_id AND ci.is_cached = 1) "
         "      FROM (SELECT TOP (2) redis_id, redis_ip, redis_port FROM redis_server WHERE is_activated = 1 ORDER BY NEWID()) AS candidate; "
         "      SELECT @candidate_count = COUNT(*) FROM @redis_candidates; "
         "      IF @candidate_count = 0 THROW 50002, 'No active Redis server is available', 1; "
@@ -282,8 +281,8 @@ bool RegistryServiceMemory::updateCanvasUncached(int canvasId, const std::string
 }
 
 bool RegistryServiceMemory::updateCanvasUncached(SpaceScope scope, int canvasId, const std::string& cppServerIp, int cppServerPort) {
-    const std::string table = scope == SpaceScope::Workspace ? "workspace_info" : "canvas_info";
-    const std::string id_col = scope == SpaceScope::Workspace ? "workspace_id" : "canvas_id";
+    const std::string table = "canvas_info";
+    const std::string id_col = "canvas_id";
     SqlCommand sql(
         "BEGIN TRAN; "
         "BEGIN TRY "
@@ -364,8 +363,8 @@ bool RegistryServiceMemory::isCanvasAssignedToServer(int canvasId, const std::st
 
 bool RegistryServiceMemory::isCanvasAssignedToServer(SpaceScope scope, int canvasId, const std::string& serverIp, int serverPort) {
     if (canvasId <= 0 || serverPort <= 0) return false;
-    const std::string table = scope == SpaceScope::Workspace ? "workspace_info" : "canvas_info";
-    const std::string id_col = scope == SpaceScope::Workspace ? "workspace_id" : "canvas_id";
+    const std::string table = "canvas_info";
+    const std::string id_col = "canvas_id";
     SqlCommand sql("SELECT COUNT(*) FROM " + table + " c JOIN cpp_server s ON s.server_id = c.cpp_server_id "
                    "WHERE c." + id_col + " = @canvas_id AND c.is_cached = 1 AND s.server_ip = @server_ip AND s.server_port = @server_port;");
     sql.addInt("@canvas_id", canvasId).addVarchar("@server_ip", serverIp)
@@ -379,8 +378,8 @@ std::optional<CanvasStorageAssignment> RegistryServiceMemory::getCanvasStorageAs
 
 std::optional<CanvasStorageAssignment> RegistryServiceMemory::getCanvasStorageAssignment(SpaceScope scope, int canvasId) {
     if (canvasId <= 0) return std::nullopt;
-    const std::string table = scope == SpaceScope::Workspace ? "workspace_info" : "canvas_info";
-    const std::string id_col = scope == SpaceScope::Workspace ? "workspace_id" : "canvas_id";
+    const std::string table = "canvas_info";
+    const std::string id_col = "canvas_id";
     SqlCommand sql(
         "SELECT CONVERT(VARCHAR(5), c.is_cached), "
         "COALESCE(s.server_ip, ''), COALESCE(CONVERT(VARCHAR(16), s.server_port), ''), "

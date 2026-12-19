@@ -2,8 +2,6 @@ package com.endpoint.frelog.domain.loadbalancer.service;
 
 import com.endpoint.frelog.domain.canvas.client.CppServerClient;
 import com.endpoint.frelog.domain.canvas.repository.CanvasInfoRepository;
-import com.endpoint.frelog.domain.canvas.repository.WorkspaceInfoRepository;
-import org.springframework.beans.factory.annotation.Autowired;
 import com.endpoint.frelog.domain.loadbalancer.dto.AllocateRedisResponse;
 import com.endpoint.frelog.domain.loadbalancer.dto.AllocateServerResponse;
 import com.endpoint.frelog.domain.loadbalancer.dto.DatabaseAddressResponse;
@@ -43,7 +41,6 @@ public class LoadBalancerService {
     private final ServerInfoRepository serverInfoRepository;
     private final RedisInfoRepository redisInfoRepository;
     private final CanvasInfoRepository canvasInfoRepository;
-    private final WorkspaceInfoRepository workspaceInfoRepository;
     private final CppServerClient cppServerClient;
     private final DatabaseProperties databaseProperties;
 
@@ -53,21 +50,9 @@ public class LoadBalancerService {
             CanvasInfoRepository canvasInfoRepository,
             CppServerClient cppServerClient,
             DatabaseProperties databaseProperties) {
-        this(serverInfoRepository, redisInfoRepository, canvasInfoRepository, null, cppServerClient, databaseProperties);
-    }
-
-    @Autowired
-    public LoadBalancerService(
-            ServerInfoRepository serverInfoRepository,
-            RedisInfoRepository redisInfoRepository,
-            CanvasInfoRepository canvasInfoRepository,
-            WorkspaceInfoRepository workspaceInfoRepository,
-            CppServerClient cppServerClient,
-            DatabaseProperties databaseProperties) {
         this.serverInfoRepository = serverInfoRepository;
         this.redisInfoRepository = redisInfoRepository;
         this.canvasInfoRepository = canvasInfoRepository;
-        this.workspaceInfoRepository = workspaceInfoRepository;
         this.cppServerClient = cppServerClient;
         this.databaseProperties = databaseProperties;
     }
@@ -173,25 +158,16 @@ public class LoadBalancerService {
      */
     public int getRedisCanvasCountInJava(String redisIp, String redisPort) {
         long dbCount = canvasInfoRepository.countByRedisInfo_RedisIpAndRedisInfo_RedisPortAndIsCachedTrue(redisIp, redisPort);
-        if (workspaceInfoRepository != null) {
-            dbCount += workspaceInfoRepository.countByRedisInfo_RedisIpAndRedisInfo_RedisPortAndIsCachedTrue(redisIp, redisPort);
-        }
         return (int) dbCount;
     }
 
     private boolean isServerInUse(ServerInfo server) {
         long count = canvasInfoRepository.countByCppServer_ServerIpAndCppServer_ServerPort(server.getServerIp(), server.getServerPort());
-        if (workspaceInfoRepository != null) {
-            count += workspaceInfoRepository.countByCppServer_ServerIpAndCppServer_ServerPort(server.getServerIp(), server.getServerPort());
-        }
         return count > 0;
     }
 
     private boolean isRedisInUse(RedisInfo redis) {
         long count = canvasInfoRepository.countByRedisInfo_RedisIpAndRedisInfo_RedisPort(redis.getRedisIp(), redis.getRedisPort());
-        if (workspaceInfoRepository != null) {
-            count += workspaceInfoRepository.countByRedisInfo_RedisIpAndRedisInfo_RedisPort(redis.getRedisIp(), redis.getRedisPort());
-        }
         return count > 0;
     }
 

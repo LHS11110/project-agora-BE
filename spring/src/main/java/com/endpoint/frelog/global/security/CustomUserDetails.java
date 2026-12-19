@@ -41,7 +41,7 @@ public class CustomUserDetails implements UserDetails {
 
     @Override
     public String getUsername() {
-        return user.getEmail()!=null?user.getEmail():"irade-user:"+user.getUserId();
+        return user.getEmail()!=null?user.getEmail():"orcid-user:"+user.getUserId();
     }
 
     @Override

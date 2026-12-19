@@ -60,9 +60,7 @@ public class CanvasResourceService {
         if (id == null || id <= 0) {
             throw new CustomException(ErrorCode.INVALID_INPUT_VALUE);
         }
-        return scope == DocumentScope.WORKSPACE
-                ? baseResourceDir.resolve("workspaces").resolve(String.valueOf(id)).normalize()
-                : baseResourceDir.resolve(String.valueOf(id)).normalize();
+        return baseResourceDir.resolve(String.valueOf(id)).normalize();
     }
 
     /** Accept PNG/JPEG only, verify the actual bytes, and store a normalized PNG. */

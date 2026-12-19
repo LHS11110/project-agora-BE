@@ -41,7 +41,7 @@ def validate(path):
     if values.get('ORCID_ISSUER') not in {'https://orcid.org', 'https://sandbox.orcid.org'}:
         raise ValueError('Use an official ORCID issuer')
     callback = urlparse(values.get('ORCID_REDIRECT_URI', ''))
-    if callback.scheme != 'https' or not callback.hostname or callback.username or callback.password or callback.query or callback.fragment or callback.path != '/api/irade/auth/orcid/callback':
+    if callback.scheme != 'https' or not callback.hostname or callback.username or callback.password or callback.query or callback.fragment or callback.path not in {'/api/auth/orcid/callback', '/api/irade/auth/orcid/callback'}:
         raise ValueError('An exact public HTTPS ORCID redirect URI is required')
     return text, metadata
 
@@ -74,7 +74,7 @@ def main():
         command = ['docker', 'compose', '--env-file', str(ROOT / '.env'), '-f', str(ROOT / 'docker-compose.backend.yml')]
         subprocess.run(command + ['config', '--quiet'], cwd=ROOT, env=environment, check=True)
         subprocess.run(command + ['up', '-d', '--no-deps', 'spring'], cwd=ROOT, env=environment, check=True)
-        print('ORCID enabled and Spring recreated. Check /api/irade/auth/orcid/status and Spring health.')
+        print('ORCID enabled and Spring recreated. Check /api/auth/orcid/status and Spring health.')
     except (ValueError, OSError) as error:
         raise SystemExit(str(error)) from None
 

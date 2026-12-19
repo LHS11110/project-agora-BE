@@ -5,12 +5,6 @@ CREATE TABLE IF NOT EXISTS dbo.canvas_runtime_cleanup (
  attempt_count INT NOT NULL DEFAULT 0,
  next_attempt_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE TABLE IF NOT EXISTS dbo.workspace_runtime_cleanup (
- workspace_id INT PRIMARY KEY,
- created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
- attempt_count INT NOT NULL DEFAULT 0,
- next_attempt_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
 -- Administrator-managed activity table (dbo.user_canvas_activity in init-mssql.sql).
 -- The users FK is omitted because Hibernate creates dbo.users after this script.
 CREATE TABLE IF NOT EXISTS dbo.user_canvas_activity (

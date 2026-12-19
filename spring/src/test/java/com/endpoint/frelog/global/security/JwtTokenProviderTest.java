@@ -49,7 +49,7 @@ class JwtTokenProviderTest {
     @DisplayName("캔버스 접근 토큰과 비밀번호 grant는 로그인 access token으로 인정하지 않는다")
     void otherTokenKindsAreNotUserAccessTokens() {
         String canvas = jwtTokenProvider.createCanvasAccessToken("테스터", 1, 1, "127.0.0.1", "server-hash", 0L);
-        String grant = jwtTokenProvider.createCanvasPasswordGrant(1L, 1, 0L);
+        String grant = jwtTokenProvider.createPasswordGrant(com.endpoint.frelog.domain.canvas.dto.DocumentScope.CANVAS, 1L, 1, 0L, "grant-session", 1L, 60_000L);
         assertThat(jwtTokenProvider.isUserAccessToken(canvas)).isFalse();
         assertThat(jwtTokenProvider.isUserAccessToken(grant)).isFalse();
     }
@@ -99,18 +99,21 @@ class JwtTokenProviderTest {
         assertThat(jwtTokenProvider.validateToken(token)).isFalse();
     }
     @Test
-    void inheritedPasswordGrantsCannotExtendTheSourceExpiration() throws Exception {
+    @DisplayName("비밀번호 grant는 사용자·캔버스·비밀번호 revision에 묶이고 이전 세대는 거부한다")
+    void passwordGrantsAreBoundAndVersioned() {
+        var scope=com.endpoint.frelog.domain.canvas.dto.DocumentScope.CANVAS;
+        String grant=jwtTokenProvider.createPasswordGrant(scope,1L,20,7L,"grant-session",3L,60_000L);
+        var read=jwtTokenProvider.readPasswordGrant(scope,grant,1L,20,7L).orElseThrow();
+        assertThat(read.sessionId()).isEqualTo("grant-session");
+        assertThat(read.rotation()).isEqualTo(3L);
+        assertThat(jwtTokenProvider.readPasswordGrant(scope,grant,2L,20,7L)).isEmpty();
+        assertThat(jwtTokenProvider.readPasswordGrant(scope,grant,1L,21,7L)).isEmpty();
+        assertThat(jwtTokenProvider.readPasswordGrant(scope,grant,1L,20,8L)).isEmpty();
+        assertThat(jwtTokenProvider.readPasswordGrant(scope,jwtTokenProvider.createPasswordGrant(scope,1L,20,7L,"grant-session",3L,-1000L))).isEmpty();
         var key=new javax.crypto.spec.SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8),"HmacSHA256");
-        String source=io.jsonwebtoken.Jwts.builder().subject("canvas-password-grant").claim("userId",1L).claim("canvasId",10)
-                .claim("settingsRevision",7L).expiration(new java.util.Date(System.currentTimeMillis()+120000)).signWith(key,io.jsonwebtoken.Jwts.SIG.HS256).compact();
-        String child=jwtTokenProvider.createInheritedCanvasPasswordGrant(source,1L,20,7L);
-        String back=jwtTokenProvider.createInheritedCanvasPasswordGrant(child,1L,10,7L);
-        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
-        long expiry=mapper.readTree(Base64.getUrlDecoder().decode(source.split("\\.")[1])).path("exp").asLong();
-        assertThat(mapper.readTree(Base64.getUrlDecoder().decode(child.split("\\.")[1])).path("exp").asLong()).isEqualTo(expiry);
-        assertThat(mapper.readTree(Base64.getUrlDecoder().decode(back.split("\\.")[1])).path("exp").asLong()).isEqualTo(expiry);
-        assertThat(jwtTokenProvider.validateCanvasPasswordGrant(child,1L,20,7L)).isTrue();
-        assertThat(jwtTokenProvider.validateCanvasPasswordGrant(child,1L,10,7L)).isFalse();
+        String old=io.jsonwebtoken.Jwts.builder().subject("canvas-password-grant").claim("userId",1L).claim("canvasId",20)
+                .claim("settingsRevision",7L).claim("grantVersion",2L).expiration(new java.util.Date(System.currentTimeMillis()+120000)).signWith(key,io.jsonwebtoken.Jwts.SIG.HS256).compact();
+        assertThat(jwtTokenProvider.readPasswordGrant(scope,old)).isEmpty();
     }
 
     @Test

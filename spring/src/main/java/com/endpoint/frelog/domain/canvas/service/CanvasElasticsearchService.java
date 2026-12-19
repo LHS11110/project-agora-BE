@@ -56,7 +56,7 @@ public class CanvasElasticsearchService {
     }
 
     private String indexFor(DocumentScope scope) {
-        return scope == DocumentScope.WORKSPACE ? properties.getWorkspaceIndex() : properties.getIndex();
+        return properties.getIndex();
     }
 
     private String encodeCanvasDocument(CanvasDocument document) throws Exception {
@@ -202,9 +202,6 @@ public class CanvasElasticsearchService {
             Map<String, Object> normalized = new java.util.HashMap<>(fields);
             if (normalized.containsKey("canvas-password-hash")) {
                 normalized.put("canvas-password-hash", CanvasPasswords.normalizeStoredHash((String) normalized.get("canvas-password-hash")));
-            }
-            if (scope == DocumentScope.WORKSPACE && normalized.containsKey("canvas-name")) {
-                normalized.put("workspace-name", normalized.remove("canvas-name"));
             }
             restClient.post()
                     .uri("/{index}/_update/{id}?refresh=true&retry_on_conflict=3", indexName, String.valueOf(id))

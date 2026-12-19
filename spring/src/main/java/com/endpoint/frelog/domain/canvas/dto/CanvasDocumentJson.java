@@ -6,8 +6,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 public final class CanvasDocumentJson {
  private CanvasDocumentJson(){}
  private static final String[][] FIELDS={
-  {"canvas-name","canvasName","canvas_name","workspace-name","workspaceName","workspace_name"},
-  {"canvas-id","canvasId","canvas_id","workspace-id","workspaceId","workspace_id"},
+  {"canvas-name","canvasName","canvas_name"},
+  {"canvas-id","canvasId","canvas_id"},
   {"admin-user-id","admin","adminUserId","admin_user_id"},{"people","peoples"},
   {"inner-group","innerGroup","inner_group"},{"init-group","initGroup","init_group"},
   {"canvas-password-hash","canvasPassword","canvas_password_hash","canvas-password"},
@@ -20,15 +20,8 @@ public final class CanvasDocumentJson {
   return result;
  }
 
- /** Serializes a normalized document with canvas-* or workspace-* primary keys for the target scope. */
+ /** Serializes a normalized document for storage. */
  public static ObjectNode toStorageNode(ObjectMapper mapper, CanvasDocument doc, DocumentScope scope) {
-  ObjectNode node = mapper.valueToTree(doc);
-  if (scope == DocumentScope.WORKSPACE) {
-   JsonNode id = node.remove("canvas-id");
-   if (id != null) node.set("workspace-id", id);
-   JsonNode name = node.remove("canvas-name");
-   if (name != null) node.set("workspace-name", name);
-  }
-  return node;
+  return mapper.valueToTree(doc);
  }
 }

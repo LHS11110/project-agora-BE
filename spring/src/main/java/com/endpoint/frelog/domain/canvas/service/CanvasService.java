@@ -4,11 +4,11 @@ import com.endpoint.frelog.domain.canvas.dto.CanvasDocument;
 import com.endpoint.frelog.domain.canvas.dto.CanvasSummaryResponse;
 import com.endpoint.frelog.domain.canvas.dto.CanvasUpdateDtos;
 import com.endpoint.frelog.domain.canvas.dto.DocumentScope;
+import com.endpoint.frelog.domain.canvas.password.PasswordGrantReused;
+import com.endpoint.frelog.domain.canvas.password.PasswordGrantService;
 import com.endpoint.frelog.domain.canvas.entity.CanvasInfo;
 import com.endpoint.frelog.domain.canvas.entity.SpaceInfo;
-import com.endpoint.frelog.domain.canvas.entity.WorkspaceInfo;
 import com.endpoint.frelog.domain.canvas.repository.CanvasInfoRepository;
-import com.endpoint.frelog.domain.canvas.repository.WorkspaceInfoRepository;
 import com.endpoint.frelog.domain.loadbalancer.dto.AllocateServerResponse;
 import com.endpoint.frelog.domain.loadbalancer.entity.ServerInfo;
 import com.endpoint.frelog.domain.loadbalancer.repository.RedisInfoRepository;
@@ -44,8 +44,9 @@ public class CanvasService {
 
     private static final Logger log = LoggerFactory.getLogger(CanvasService.class);
 
+    private static final long PASSWORD_ACCESS_MS = 60 * 60 * 1000L;
+
     private final CanvasInfoRepository canvasInfoRepository;
-    private final WorkspaceInfoRepository workspaceInfoRepository;
     private final UserRepository userRepository;
     private final CanvasElasticsearchService canvasElasticsearchService;
     private final CanvasResourceService canvasResourceService;
@@ -54,14 +55,13 @@ public class CanvasService {
     private final ServerInfoRepository serverInfoRepository;
     private final UserSessionRepository userSessionRepository;
     private final JwtTokenProvider jwtTokenProvider;
+    private final PasswordGrantService passwordGrants;
     private final CanvasRedisDocumentReader redisDocumentReader;
     private final com.endpoint.frelog.domain.canvas.runtime.RuntimeCleanupQueue runtimeCleanupQueue;
     private final org.springframework.context.ApplicationEventPublisher events;
 
-    @org.springframework.beans.factory.annotation.Autowired
     public CanvasService(
             CanvasInfoRepository canvasInfoRepository,
-            WorkspaceInfoRepository workspaceInfoRepository,
             UserRepository userRepository,
             CanvasElasticsearchService canvasElasticsearchService,
             CanvasResourceService canvasResourceService,
@@ -70,11 +70,11 @@ public class CanvasService {
             ServerInfoRepository serverInfoRepository,
             UserSessionRepository userSessionRepository,
             JwtTokenProvider jwtTokenProvider,
+            PasswordGrantService passwordGrants,
             CanvasRedisDocumentReader redisDocumentReader,
             com.endpoint.frelog.domain.canvas.runtime.RuntimeCleanupQueue runtimeCleanupQueue,
             org.springframework.context.ApplicationEventPublisher events) {
         this.canvasInfoRepository = canvasInfoRepository;
-        this.workspaceInfoRepository = workspaceInfoRepository;
         this.userRepository = userRepository;
         this.canvasElasticsearchService = canvasElasticsearchService;
         this.canvasResourceService = canvasResourceService;
@@ -83,27 +83,10 @@ public class CanvasService {
         this.serverInfoRepository = serverInfoRepository;
         this.userSessionRepository = userSessionRepository;
         this.jwtTokenProvider = jwtTokenProvider;
+        this.passwordGrants = passwordGrants;
         this.redisDocumentReader = redisDocumentReader;
         this.runtimeCleanupQueue = runtimeCleanupQueue;
         this.events = events;
-    }
-
-    public CanvasService(
-            CanvasInfoRepository canvasInfoRepository,
-            UserRepository userRepository,
-            CanvasElasticsearchService canvasElasticsearchService,
-            CanvasResourceService canvasResourceService,
-            LoadBalancerService loadBalancerService,
-            RedisInfoRepository redisInfoRepository,
-            ServerInfoRepository serverInfoRepository,
-            UserSessionRepository userSessionRepository,
-            JwtTokenProvider jwtTokenProvider,
-            CanvasRedisDocumentReader redisDocumentReader,
-            com.endpoint.frelog.domain.canvas.runtime.RuntimeCleanupQueue runtimeCleanupQueue,
-            org.springframework.context.ApplicationEventPublisher events) {
-        this(canvasInfoRepository, null, userRepository, canvasElasticsearchService, canvasResourceService,
-                loadBalancerService, redisInfoRepository, serverInfoRepository, userSessionRepository,
-                jwtTokenProvider, redisDocumentReader, runtimeCleanupQueue, events);
     }
 
     /**
@@ -154,15 +137,13 @@ public class CanvasService {
         Long userId = currentUser.getUserId();
 
         // 1. MS SQL ID 채번 (canvas_info / workspace_info 분리)
-        SpaceInfo info = createSpaceInfo(scope);
+        SpaceInfo info = createSpaceInfo();
         Integer targetId = info.getSpaceId();
 
         // 2. 비정형 대표 이미지 저장
-        String imagePath = scope == DocumentScope.CANVAS
-                ? canvasResourceService.saveRepresentativeImage(targetId, imageFile)
-                : canvasResourceService.saveRepresentativeImage(scope, targetId, imageFile);
+        String imagePath = canvasResourceService.saveRepresentativeImage(targetId, imageFile);
 
-        // 3. Elasticsearch 초기 문서 생성 (canvas / workspace 인덱스 분리)
+        // 3. Elasticsearch 초기 문서 생성
         CanvasDocument document = new CanvasDocument(
                 name,
                 targetId,
@@ -173,18 +154,11 @@ public class CanvasService {
         document.setDescription(description != null ? description : "");
         document.setVisibility(visibility);
         try {
-            boolean saved = scope == DocumentScope.CANVAS
-                    ? canvasElasticsearchService.saveCanvas(document)
-                    : canvasElasticsearchService.saveDocument(scope, document);
-            if (!saved) {
+            if (!canvasElasticsearchService.saveCanvas(document)) {
                 throw new CustomException(ErrorCode.INTERNAL_SERVER_ERROR, "저장에 실패했습니다.");
             }
         } catch (RuntimeException e) {
-            if (scope == DocumentScope.CANVAS) {
-                canvasResourceService.deleteCanvasResourceDirectory(targetId);
-            } else {
-                canvasResourceService.deleteResourceDirectory(scope, targetId);
-            }
+            canvasResourceService.deleteCanvasResourceDirectory(targetId);
             throw e;
         }
 
@@ -223,11 +197,11 @@ public class CanvasService {
         CanvasDocument source=Boolean.TRUE.equals(info.getIsCached())?redisDocumentReader.read(info):getCanvasDocumentOrThrow(sourceId);
         if(!CanvasVisibility.allows(source,user))throw new CustomException(ErrorCode.ACCESS_DENIED);
         if("public".equals(source.getVisibility())&&source.getCanvasPasswordHash()!=null&&!source.getCanvasPasswordHash().isBlank()
-                &&!jwtTokenProvider.validateCanvasPasswordGrant(grant,user.getUserId(),sourceId,source.getPasswordRevision()))
+                &&!passwordGrants.accepts(DocumentScope.CANVAS,grant,user.getUserId(),sourceId,source.getPasswordRevision()))
             throw new CustomException(ErrorCode.CANVAS_PASSWORD_REQUIRED);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public String inheritedBranchPasswordGrant(Integer sourceId,Integer targetId,CustomUserDetails user,String grant) {
         verifyBranchSourcePassword(sourceId,user,grant);
         CanvasInfo sourceInfo=getCanvasInfoWithLockOrThrow(sourceId),targetInfo=getCanvasInfoWithLockOrThrow(targetId);
@@ -236,7 +210,8 @@ public class CanvasService {
         if(!CanvasVisibility.allows(target,user))throw new CustomException(ErrorCode.ACCESS_DENIED);
         if(!"public".equals(target.getVisibility())||target.getCanvasPasswordHash()==null||target.getCanvasPasswordHash().isBlank())return null;
         if(!java.util.Objects.equals(source.getCanvasPasswordHash(),target.getCanvasPasswordHash()))return null;
-        return jwtTokenProvider.createInheritedCanvasPasswordGrant(grant,user.getUserId(),targetId,target.getPasswordRevision());
+        var inherited=passwordGrants.inherit(DocumentScope.CANVAS,grant,user.getUserId(),sourceId,source.getPasswordRevision(),targetId,target.getPasswordRevision());
+        return inherited==null?null:inherited.token();
     }
 
     /**
@@ -255,16 +230,14 @@ public class CanvasService {
             throw new CustomException(ErrorCode.UNAUTHORIZED, "로그인이 필요한 요청입니다.");
         }
 
-        List<CanvasDocument> docs = scope == DocumentScope.CANVAS
-                ? canvasElasticsearchService.searchCanvasesByName(queryName)
-                : canvasElasticsearchService.searchDocumentsByName(scope, queryName);
+        List<CanvasDocument> docs = canvasElasticsearchService.searchCanvasesByName(queryName);
         return docs.stream()
                 .filter(doc -> CanvasVisibility.allows(doc, currentUser))
                 .filter(doc -> {
                     try {
-                        var info = findSpaceById(scope, doc.getCanvasId());
+                        var info = findSpaceById(doc.getCanvasId());
                         return info.isPresent() && (!Boolean.TRUE.equals(info.get().getIsCached())
-                                || CanvasVisibility.allows(readCachedDocument(scope, info.get(), null), currentUser));
+                                || CanvasVisibility.allows(readCachedDocument(info.get(), null), currentUser));
                     } catch (RuntimeException unavailable) { return false; }
                 })
                 .map(doc -> CanvasSummaryResponse.of(doc, scope.representativeImagePath(doc.getCanvasId())))
@@ -282,8 +255,8 @@ public class CanvasService {
             throw new CustomException(ErrorCode.UNAUTHORIZED, "로그인이 필요한 요청입니다.");
         }
 
-        SpaceInfo info = getSpaceInfoWithLockOrThrow(scope, id);
-        CanvasDocument doc = Boolean.TRUE.equals(info.getIsCached()) ? readCachedDocument(scope, info, null) : getDocumentOrThrow(scope, id);
+        SpaceInfo info = getCanvasInfoWithLockOrThrow(id);
+        CanvasDocument doc = Boolean.TRUE.equals(info.getIsCached()) ? readCachedDocument(info, null) : getDocumentOrThrow(scope, id);
         if (!CanvasVisibility.allows(doc, currentUser)) throw new CustomException(scope.notFoundError());
 
         return CanvasSummaryResponse.of(doc, scope.representativeImagePath(id));
@@ -306,7 +279,7 @@ public class CanvasService {
     @Transactional(readOnly = true)
     public CanvasDocument getCanvasItemsDocument(Integer canvasId, CustomUserDetails currentUser, java.util.List<String> itemIds) {
         if (currentUser == null) throw new CustomException(ErrorCode.UNAUTHORIZED, "로그인이 필요한 요청입니다.");
-        SpaceInfo info = getSpaceInfoWithLockOrThrow(DocumentScope.CANVAS, canvasId);
+        SpaceInfo info = getCanvasInfoWithLockOrThrow(canvasId);
         CanvasDocument doc = Boolean.TRUE.equals(info.getIsCached())
                 ? redisDocumentReader.readItems(DocumentScope.CANVAS, info, itemIds) : getDocumentOrThrow(DocumentScope.CANVAS, canvasId);
         if (!CanvasVisibility.allows(doc, currentUser)) throw new CustomException(DocumentScope.CANVAS.notFoundError());
@@ -319,8 +292,8 @@ public class CanvasService {
             throw new CustomException(ErrorCode.UNAUTHORIZED, "로그인이 필요한 요청입니다.");
         }
 
-        SpaceInfo info = getSpaceInfoWithLockOrThrow(scope, id);
-        CanvasDocument doc = Boolean.TRUE.equals(info.getIsCached()) ? readCachedDocument(scope, info, itemId) : getDocumentOrThrow(scope, id);
+        SpaceInfo info = getCanvasInfoWithLockOrThrow(id);
+        CanvasDocument doc = Boolean.TRUE.equals(info.getIsCached()) ? readCachedDocument(info, itemId) : getDocumentOrThrow(scope, id);
         if (!CanvasVisibility.allows(doc, currentUser)) throw new CustomException(scope.notFoundError());
         return doc;
     }
@@ -332,9 +305,9 @@ public class CanvasService {
 
     @Transactional
     public CanvasUpdateDtos.SettingsResponse getSettings(DocumentScope scope, Integer id, CustomUserDetails currentUser) {
-        SpaceInfo info = getSpaceInfoWithLockOrThrow(scope, id);
+        SpaceInfo info = getCanvasInfoWithLockOrThrow(id);
         boolean cached = Boolean.TRUE.equals(info.getIsCached());
-        CanvasDocument doc = cached ? readCachedDocument(scope, info, null) : getDocumentOrThrow(scope, id);
+        CanvasDocument doc = cached ? readCachedDocument(info, null) : getDocumentOrThrow(scope, id);
         if (currentUser == null || currentUser.getUserId() == null) {
             throw new CustomException(ErrorCode.UNAUTHORIZED);
         }
@@ -362,16 +335,14 @@ public class CanvasService {
 
     @Transactional
     public String updateRepresentativeImage(DocumentScope scope, Integer id, MultipartFile image, CustomUserDetails currentUser) {
-        SpaceInfo info = getSpaceInfoWithLockOrThrow(scope, id);
+        SpaceInfo info = getCanvasInfoWithLockOrThrow(id);
         CanvasDocument doc = Boolean.TRUE.equals(info.getIsCached())
-                ? readCachedDocument(scope, info, null) : getDocumentOrThrow(scope, id);
+                ? readCachedDocument(info, null) : getDocumentOrThrow(scope, id);
         validateCanvasAdminGroupOrSystemAdmin(doc, currentUser);
         if (image == null || image.isEmpty()) {
             throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "이미지 파일을 선택하세요.");
         }
-        return scope == DocumentScope.CANVAS
-                ? canvasResourceService.saveRepresentativeImage(id, image)
-                : canvasResourceService.saveRepresentativeImage(scope, id, image);
+        return canvasResourceService.saveRepresentativeImage(id, image);
     }
 
     @Transactional
@@ -383,7 +354,7 @@ public class CanvasService {
     public void updateName(DocumentScope scope, Integer id, String name, CustomUserDetails currentUser) {
         CanvasDocument doc = editableInactiveSpace(scope, id, currentUser);
         if (name == null || name.isBlank()) throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "이름을 입력하세요.");
-        patchFields(scope, id, withNextRevision(doc, Map.of("canvas-name", name.trim())));
+        patchFields(id, withNextRevision(doc, Map.of("canvas-name", name.trim())));
     }
 
     @Transactional
@@ -395,7 +366,7 @@ public class CanvasService {
     public void updateDescription(DocumentScope scope, Integer id, String description, CustomUserDetails currentUser) {
         CanvasDocument doc = editableInactiveSpace(scope, id, currentUser);
         if (description == null) throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "설명을 입력하세요.");
-        patchFields(scope, id, withNextRevision(doc, Map.of("description", description)));
+        patchFields(id, withNextRevision(doc, Map.of("description", description)));
     }
 
     @Transactional
@@ -414,7 +385,7 @@ public class CanvasService {
         Map<String, Object> fields = new LinkedHashMap<>();
         fields.put("canvas-password-hash", password.isBlank() ? null : CanvasPasswords.hashForStorage(password));
         fields.put("password-revision", doc.getPasswordRevision() + 1L);
-        patchFields(scope, id, withNextRevision(doc, fields));
+        patchFields(id, withNextRevision(doc, fields));
     }
 
     @Transactional
@@ -434,7 +405,7 @@ public class CanvasService {
         Map<String, List<Long>> groups = copyGroups(doc.getInnerGroup());
         String initialGroup = doc.getInitGroup() == null || doc.getInitGroup().isBlank() ? "default" : doc.getInitGroup();
         groups.computeIfAbsent(initialGroup, unused -> new ArrayList<>()).add(target.getUserId());
-        patchFields(scope, id, withNextRevision(doc, Map.of("people", people, "inner-group", groups)));
+        patchFields(id, withNextRevision(doc, Map.of("people", people, "inner-group", groups)));
     }
 
     @Transactional
@@ -456,11 +427,11 @@ public class CanvasService {
         people.remove(target.getUserId());
         Map<String, List<Long>> groups = copyGroups(doc.getInnerGroup());
         groups.values().forEach(members -> members.remove(target.getUserId()));
-        patchFields(scope, id, withNextRevision(doc, Map.of("people", people, "inner-group", groups)));
+        patchFields(id, withNextRevision(doc, Map.of("people", people, "inner-group", groups)));
     }
 
     private CanvasDocument editableInactiveSpace(DocumentScope scope, Integer id, CustomUserDetails currentUser) {
-        if (Boolean.TRUE.equals(getSpaceInfoWithLockOrThrow(scope, id).getIsCached())) {
+        if (Boolean.TRUE.equals(getCanvasInfoWithLockOrThrow(id).getIsCached())) {
             throw new CustomException(scope.activeError());
         }
         CanvasDocument doc = getDocumentOrThrow(scope, id);
@@ -511,7 +482,7 @@ public class CanvasService {
 
     @Transactional
     public void delete(DocumentScope scope, Integer id, CustomUserDetails currentUser) {
-        SpaceInfo info = getSpaceInfoWithLockOrThrow(scope, id);
+        SpaceInfo info = getCanvasInfoWithLockOrThrow(id);
         CanvasDocument doc = getDocumentOrThrow(scope, id);
         validateCanvasOwnerOrSystemAdmin(doc, currentUser);
 
@@ -522,49 +493,36 @@ public class CanvasService {
         }
 
         // Persist cleanup in the same SQL transaction; rollback must preserve VM files.
-        if (scope == DocumentScope.CANVAS) {
-            runtimeCleanupQueue.enqueue(id);
-            canvasInfoRepository.delete((CanvasInfo) info);
-            if (!canvasElasticsearchService.deleteCanvas(id, doc.getCanvasName())) {
-                throw new CustomException(ErrorCode.INTERNAL_SERVER_ERROR,
-                        "캔버스 저장 문서를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.");
-            }
-            canvasResourceService.deleteCanvasResourceDirectory(id);
-            events.publishEvent(new com.endpoint.frelog.domain.canvas.runtime.RuntimeCleanupCoordinator.Deleted(id));
-        } else {
-            runtimeCleanupQueue.enqueue(scope, id);
-            if (workspaceInfoRepository != null) {
-                workspaceInfoRepository.delete((WorkspaceInfo) info);
-            }
-            if (!canvasElasticsearchService.deleteDocument(scope, id, doc.getCanvasName())) {
-                throw new CustomException(ErrorCode.INTERNAL_SERVER_ERROR,
-                        "워크스페이스 저장 문서를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.");
-            }
-            canvasResourceService.deleteResourceDirectory(scope, id);
-            events.publishEvent(new com.endpoint.frelog.domain.canvas.runtime.RuntimeCleanupCoordinator.DeletedSpace(scope, id));
+        runtimeCleanupQueue.enqueue(id);
+        canvasInfoRepository.delete((CanvasInfo) info);
+        if (!canvasElasticsearchService.deleteCanvas(id, doc.getCanvasName())) {
+            throw new CustomException(ErrorCode.INTERNAL_SERVER_ERROR,
+                    "캔버스 저장 문서를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.");
         }
+        canvasResourceService.deleteCanvasResourceDirectory(id);
+        events.publishEvent(new com.endpoint.frelog.domain.canvas.runtime.RuntimeCleanupCoordinator.Deleted(id));
         log.info("{} #{} 삭제 완료; VM 정리는 커밋 후 수행", scope.wireName(), id);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = PasswordGrantReused.class)
     public CanvasUpdateDtos.AccessResponse accessCanvas(Integer canvasId, jakarta.servlet.http.HttpServletRequest httpRequest, CustomUserDetails currentUser) {
         return accessCanvas(canvasId, httpRequest, currentUser, null);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = PasswordGrantReused.class)
     public CanvasUpdateDtos.AccessResponse accessCanvas(Integer canvasId, jakarta.servlet.http.HttpServletRequest httpRequest,
                                                          CustomUserDetails currentUser, String suppliedPassword) {
         return accessCanvas(canvasId, httpRequest, currentUser, suppliedPassword, null);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = PasswordGrantReused.class)
     public CanvasUpdateDtos.AccessResponse accessCanvas(Integer canvasId, jakarta.servlet.http.HttpServletRequest httpRequest,
                                                          CustomUserDetails currentUser, String suppliedPassword,
                                                          String suppliedPasswordToken) {
         return access(DocumentScope.CANVAS, canvasId, httpRequest, currentUser, suppliedPassword, suppliedPasswordToken);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = PasswordGrantReused.class)
     public CanvasUpdateDtos.AccessResponse access(DocumentScope scope, Integer id, jakarta.servlet.http.HttpServletRequest httpRequest,
                                                     CustomUserDetails currentUser, String suppliedPassword,
                                                     String suppliedPasswordToken) {
@@ -573,26 +531,27 @@ public class CanvasService {
         }
 
         // Lock the allocation row before choosing Elasticsearch or the live Redis document.
-        SpaceInfo spaceInfo = getSpaceInfoWithLockOrThrow(scope, id);
+        SpaceInfo spaceInfo = getCanvasInfoWithLockOrThrow(id);
 
         boolean cached = Boolean.TRUE.equals(spaceInfo.getIsCached());
-        CanvasDocument doc = cached ? readCachedDocument(scope, spaceInfo, null) : getDocumentOrThrow(scope, id);
+        CanvasDocument doc = cached ? readCachedDocument(spaceInfo, null) : getDocumentOrThrow(scope, id);
         if (!CanvasVisibility.allows(doc, currentUser)) throw new CustomException(scope.notFoundError());
 
         String storedPassword = doc.getCanvasPasswordHash();
         long settingsRevision = doc.getSettingsRevision() == null ? 0L : doc.getSettingsRevision();
         boolean passwordProtected = "public".equals(doc.getVisibility()) && storedPassword != null && !storedPassword.isBlank();
-        boolean validPasswordToken = passwordProtected && (scope == DocumentScope.CANVAS
-                ? jwtTokenProvider.validateCanvasPasswordGrant(
-                        suppliedPasswordToken, currentUser.getUserId(), id, doc.getPasswordRevision())
-                : jwtTokenProvider.validatePasswordGrant(
-                        scope, suppliedPasswordToken, currentUser.getUserId(), id, doc.getPasswordRevision()));
-        if (passwordProtected && !validPasswordToken) {
+        boolean bot = com.endpoint.frelog.domain.canvas.bot.CanvasBotService.isBot(currentUser.getUser());
+        // A grant is replaced on every entry; using the canvas moves its idle limit forward.
+        PasswordGrantService.Issued passwordGrant = passwordProtected
+                ? passwordGrants.renew(scope, suppliedPasswordToken, currentUser.getUserId(), id, doc.getPasswordRevision())
+                : null;
+        if (passwordProtected && passwordGrant == null) {
             if (suppliedPassword == null || suppliedPassword.isBlank()) {
                 throw new CustomException(scope.passwordRequiredError());
             }
             boolean matches = CanvasPasswords.matches(suppliedPassword, storedPassword);
             if (!matches) throw new CustomException(scope.passwordInvalidError());
+            passwordGrant = passwordGrants.issue(scope, currentUser.getUserId(), id, doc.getPasswordRevision(), bot);
         }
 
         String serverIp = "none";
@@ -611,7 +570,7 @@ public class CanvasService {
                 log.warn("{} #{}의 기존 C++ 서버 #{} heartbeat가 만료되었거나 비활성 상태라 할당을 해제합니다.",
                         scope.wireName(), id, assignedServer.getServerId());
                 spaceInfo.setCppServer(null);
-                saveSpaceInfo(scope, spaceInfo);
+                saveSpaceInfo(spaceInfo);
             }
             AllocateServerResponse serverAlloc = loadBalancerService.allocateServer();
             ServerInfo sInfo = serverInfoRepository.findByServerIpAndServerPort(serverAlloc.serverIp(), serverAlloc.serverPort()).orElse(null);
@@ -641,87 +600,45 @@ public class CanvasService {
             }
         }
 
-        String canvasPasswordToken = passwordProtected
-                ? validPasswordToken
-                    ? suppliedPasswordToken
-                    : (scope == DocumentScope.CANVAS
-                        ? jwtTokenProvider.createCanvasPasswordGrant(currentUser.getUserId(), id, doc.getPasswordRevision())
-                        : jwtTokenProvider.createPasswordGrant(scope, currentUser.getUserId(), id, doc.getPasswordRevision()))
-                : null;
-        boolean bot = scope == DocumentScope.CANVAS
-                && com.endpoint.frelog.domain.canvas.bot.CanvasBotService.isBot(currentUser.getUser());
-        long lifetimeMs = passwordProtected
-                ? (scope == DocumentScope.CANVAS
-                    ? jwtTokenProvider.getCanvasPasswordGrantRemainingMs(canvasPasswordToken)
-                    : jwtTokenProvider.getPasswordGrantRemainingMs(scope, canvasPasswordToken))
-                : 0L;
+        String canvasPasswordToken = passwordGrant == null ? null : passwordGrant.token();
+        // Short socket tokens make a connected client renew, and lose access soon after a grant is revoked.
+        long lifetimeMs = passwordGrant == null ? 0L : Math.min(passwordGrant.remainingMs(), PASSWORD_ACCESS_MS);
         if (bot) {
             lifetimeMs = lifetimeMs > 0
                     ? Math.min(lifetimeMs, 60_000L)
                     : 60_000L;
         }
         String nickname = bot ? currentUser.getNickname() : currentUser.getUser().getNickname();
-        String accessToken;
-        if (scope == DocumentScope.CANVAS) {
-            accessToken = lifetimeMs > 0
-                    ? jwtTokenProvider.createCanvasAccessToken(
-                        nickname, currentUser.getUser().getTagNumber(), id,
-                        httpRequest.getRemoteAddr(), serverHash, settingsRevision, lifetimeMs)
-                    : jwtTokenProvider.createCanvasAccessToken(
-                        nickname, currentUser.getUser().getTagNumber(), id,
-                        httpRequest.getRemoteAddr(), serverHash, settingsRevision);
-        } else {
-            accessToken = lifetimeMs > 0
-                    ? jwtTokenProvider.createAccessToken(
-                        scope, nickname, currentUser.getUser().getTagNumber(), id,
-                        httpRequest.getRemoteAddr(), serverHash, settingsRevision, lifetimeMs)
-                    : jwtTokenProvider.createWorkspaceAccessToken(
-                        nickname, currentUser.getUser().getTagNumber(), id,
-                        httpRequest.getRemoteAddr(), serverHash, settingsRevision);
-        }
+        String accessToken = lifetimeMs > 0
+                ? jwtTokenProvider.createCanvasAccessToken(
+                    nickname, currentUser.getUser().getTagNumber(), id,
+                    httpRequest.getRemoteAddr(), serverHash, settingsRevision, lifetimeMs)
+                : jwtTokenProvider.createCanvasAccessToken(
+                    nickname, currentUser.getUser().getTagNumber(), id,
+                    httpRequest.getRemoteAddr(), serverHash, settingsRevision);
 
         return new CanvasUpdateDtos.AccessResponse(serverId, wsPort, accessToken, canvasPasswordToken);
     }
 
-    private SpaceInfo createSpaceInfo(DocumentScope scope) {
-        if (scope == DocumentScope.WORKSPACE) {
-            if (workspaceInfoRepository == null) {
-                throw new CustomException(ErrorCode.INTERNAL_SERVER_ERROR, "워크스페이스 저장소가 초기화되지 않았습니다.");
-            }
-            return workspaceInfoRepository.save(new WorkspaceInfo());
-        }
+    private SpaceInfo createSpaceInfo() {
         return canvasInfoRepository.save(new CanvasInfo());
     }
 
-    private Optional<? extends SpaceInfo> findSpaceById(DocumentScope scope, Integer id) {
-        if (scope == DocumentScope.WORKSPACE) {
-            return workspaceInfoRepository == null ? Optional.empty() : workspaceInfoRepository.findById(id);
-        }
+    private Optional<? extends SpaceInfo> findSpaceById(Integer id) {
         return canvasInfoRepository.findById(id);
     }
 
-    private void saveSpaceInfo(DocumentScope scope, SpaceInfo info) {
-        if (scope == DocumentScope.WORKSPACE) {
-            workspaceInfoRepository.save((WorkspaceInfo) info);
-        } else {
-            canvasInfoRepository.save((CanvasInfo) info);
-        }
+    private void saveSpaceInfo(SpaceInfo info) {
+        canvasInfoRepository.save((CanvasInfo) info);
     }
 
-    private CanvasDocument readCachedDocument(DocumentScope scope, SpaceInfo info, String itemId) {
-        if (scope == DocumentScope.CANVAS) {
-            CanvasInfo canvasInfo = (CanvasInfo) info;
-            return itemId == null ? redisDocumentReader.read(canvasInfo) : redisDocumentReader.read(canvasInfo, itemId);
-        }
-        return itemId == null ? redisDocumentReader.read(scope, info) : redisDocumentReader.read(scope, info, itemId);
+    private CanvasDocument readCachedDocument(SpaceInfo info, String itemId) {
+        CanvasInfo canvasInfo = (CanvasInfo) info;
+        return itemId == null ? redisDocumentReader.read(canvasInfo) : redisDocumentReader.read(canvasInfo, itemId);
     }
 
-    private void patchFields(DocumentScope scope, Integer id, Map<String, Object> fields) {
-        if (scope == DocumentScope.CANVAS) {
-            canvasElasticsearchService.patchCanvasFields(id, fields);
-        } else {
-            canvasElasticsearchService.patchFields(scope, id, fields);
-        }
+    private void patchFields(Integer id, Map<String, Object> fields) {
+        canvasElasticsearchService.patchCanvasFields(id, fields);
     }
 
     private CanvasDocument getCanvasDocumentOrThrow(Integer canvasId) {
@@ -729,9 +646,7 @@ public class CanvasService {
     }
 
     private CanvasDocument getDocumentOrThrow(DocumentScope scope, Integer id) {
-        return (scope == DocumentScope.CANVAS
-                ? canvasElasticsearchService.getCanvasDocumentById(id)
-                : canvasElasticsearchService.getDocumentById(scope, id))
+        return canvasElasticsearchService.getCanvasDocumentById(id)
                 .orElseThrow(() -> new CustomException(scope.notFoundError(),
                         scope.wireName() + "을(를) 찾을 수 없습니다: " + id));
     }
@@ -744,10 +659,7 @@ public class CanvasService {
         String password = doc.getCanvasPasswordHash();
         if (password != null && !password.isBlank() && !CanvasPasswords.isHash(password)) {
             doc.setCanvasPasswordHash(CanvasPasswords.hashForStorage(password));
-            boolean saved = scope == DocumentScope.CANVAS
-                    ? canvasElasticsearchService.saveCanvas(doc)
-                    : canvasElasticsearchService.saveDocument(scope, doc);
-            if (!saved) {
+            if (!canvasElasticsearchService.saveCanvas(doc)) {
                 throw new CustomException(ErrorCode.INTERNAL_SERVER_ERROR, "기존 비밀번호를 안전하게 이전하지 못했습니다.");
             }
         }
@@ -757,16 +669,6 @@ public class CanvasService {
     private CanvasInfo getCanvasInfoWithLockOrThrow(Integer canvasId) {
         return canvasInfoRepository.findByIdWithPessimisticLock(canvasId)
                 .orElseThrow(() -> new CustomException(ErrorCode.CANVAS_NOT_FOUND, "캔버스 메타데이터를 찾을 수 없습니다: " + canvasId));
-    }
-
-    private SpaceInfo getSpaceInfoWithLockOrThrow(DocumentScope scope, Integer id) {
-        if (scope == DocumentScope.WORKSPACE) {
-            Optional<WorkspaceInfo> found = workspaceInfoRepository == null
-                    ? Optional.empty()
-                    : workspaceInfoRepository.findByIdWithPessimisticLock(id);
-            return found.orElseThrow(() -> new CustomException(ErrorCode.WORKSPACE_NOT_FOUND, "워크스페이스 메타데이터를 찾을 수 없습니다: " + id));
-        }
-        return getCanvasInfoWithLockOrThrow(id);
     }
 
     private void validateCanvasAdminGroupOrSystemAdmin(CanvasDocument doc, CustomUserDetails currentUser) {

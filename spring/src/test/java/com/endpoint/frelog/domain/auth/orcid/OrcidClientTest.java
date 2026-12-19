@@ -1,4 +1,4 @@
-package com.endpoint.frelog.domain.irade;
+package com.endpoint.frelog.domain.auth.orcid;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestClient;
 import org.springframework.test.web.client.MockRestServiceServer;

@@ -224,7 +224,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
     if (type == "ide_vm_lease") {
         if (groups.empty() && !admin) throw std::invalid_argument("CANVAS_READ_DENIED");
         const auto result = RuntimeKernelClient(runtime_socket_).request({
-            {"canvasId", runtimeTargetId(scope, id)}, {"action", "ide_lease"},
+            {"canvasId", id}, {"action", "ide_lease"},
             {"open", event.at("open").get<bool>()}, {"staged", event.at("staged").get<bool>()}
         });
         return envelope(route, {{"type", "ide_vm_lease_result"}, {"ok", !result.contains("error")}});
@@ -240,7 +240,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
         request.erase("request_id");
         // Receipt identity is server-owned and survives token rotation/reconnection.
         request["requestId"] = std::to_string(identity["user_id"].get<int>()) + ":" + event["request_id"].get<std::string>();
-        const auto result = RuntimeKernelClient(runtime_socket_).request({{"canvasId", runtimeTargetId(scope, id)}, {"action", "workspace"}, {"request", request}});
+        const auto result = RuntimeKernelClient(runtime_socket_).request({{"canvasId", id}, {"action", "workspace"}, {"request", request}});
         if (result.contains("error")) return envelope(route, {{"type", "workspace_files_result"}, {"ok", false}, {"code", result["error"]}});
         Json broadcasts = Json::array();
         if (!agora::workspace::readOnly(operation)) {
@@ -264,7 +264,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             const std::unordered_set<std::string> allowed={"settings_get","settings_set","resources_set","disk_set","lifetime_set","java_dependencies","reset"};
             if(!allowed.count(operation))throw std::invalid_argument("RUNTIME_REQUEST_INVALID");
             if(!admin&&(operation=="settings_get"?groups.empty():(write_groups.empty()||execute_groups.empty())))throw std::invalid_argument("RUNTIME_EXECUTION_DENIED");
-            Json payload=management;payload["canvasId"]=runtimeTargetId(scope, id);
+            Json payload=management;payload["canvasId"]=id;
             lock.unlock();
             const auto result=RuntimeKernelClient(runtime_socket_).request(payload);
             if(result.contains("error"))return envelope(route,{{"type","runtime_result"},{"ok",false},{"code",result.value("error",std::string("RUNTIME_VM_UNAVAILABLE"))}});
@@ -278,7 +278,7 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
            (language!="python"&&language!="javascript"&&language!="c"&&language!="cpp"&&language!="bash"&&language!="java"&&language!="rust"&&language!="lean4"))
             throw std::invalid_argument("RUNTIME_REQUEST_INVALID");
 
-        Json manager_request{{"canvasId",runtimeTargetId(scope, id)},{"code",code}};
+        Json manager_request{{"canvasId",id},{"code",code}};
         if(action=="notebook"){
             const auto notebook_id=event.value("notebook_id",std::string());
             const auto cell_id=event.value("cell_id",std::string());
@@ -306,10 +306,22 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             }
             manager_request["action"]="notebook";manager_request["operation"]=operation;manager_request["notebook"]=notebook_id;
         }else{
-            const auto target=readItem(memory,scope,id,object_id);
-            const bool code_object=target&&(target->value("kind","")=="code"||
-                (target->value("kind","")=="text"&&target->value("renderMode","")=="code"));
-            if(!code_object||!queryCanAccess(*target,execute_groups,admin))throw std::invalid_argument("RUNTIME_EXECUTION_DENIED");
+            const bool ide_canvas_target = object_id == "ide-run-" + std::to_string(id)
+                || object_id == "ide-viz-python" || object_id == "ide-viz-cpp"
+                || object_id == "ide-viz-rust" || object_id == "ide-viz-java"
+                || object_id == "ide-viz-lean4";
+            if (!ide_canvas_target) {
+                const auto target=readItem(memory,scope,id,object_id);
+                const auto kind=target?target->value("kind",std::string()):std::string();
+                const auto role=target?target->value("runtimeRole",std::string()):std::string();
+                const auto fmt=target?target->value("format",std::string()):std::string();
+                const bool code_object=target&&(
+                    kind=="code"
+                    ||(kind=="text"&&target->value("renderMode","")=="code")
+                    ||(kind=="shape"&&(role=="ide"||role=="code-viz"||fmt=="code-viz"))
+                );
+                if(!code_object||!queryCanAccess(*target,execute_groups,admin))throw std::invalid_argument("RUNTIME_EXECUTION_DENIED");
+            }
             if (action == "build") manager_request["action"] = action;
             manager_request["language"] = language;
             if(event.contains("stdin")){

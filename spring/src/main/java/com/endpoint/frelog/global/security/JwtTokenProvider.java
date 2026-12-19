@@ -20,8 +20,8 @@ import java.util.Date;
 public class JwtTokenProvider {
 
     private static final Logger log = LoggerFactory.getLogger(JwtTokenProvider.class);
-    private static final long CANVAS_PASSWORD_GRANT_EXPIRATION_MS = 4 * 60 * 60 * 1000L;
-    private static final long CANVAS_PASSWORD_GRANT_VERSION = 2L;
+    /** Version 3 grants name a server-side password session; older ones carried their own fixed expiry. */
+    private static final long PASSWORD_GRANT_VERSION = 3L;
 
     private final SecretKey key;
     private final long expirationMs;
@@ -58,7 +58,7 @@ public class JwtTokenProvider {
         Date now=new Date();
         boolean orcid=user.getEmail()==null&&user.getOrcid()!=null;
         if(orcid&&(user.getUserId()==null||user.getOrcidIssuer()==null))throw new IllegalArgumentException("ORCID account required");
-        var builder=Jwts.builder().subject(orcid?"irade-user:"+user.getUserId():user.getEmail())
+        var builder=Jwts.builder().subject(orcid?"orcid-user:"+user.getUserId():user.getEmail())
                 .claim("userId",user.getUserId()).claim("tagNumber",user.getTagNumber()).claim("nickname",user.getNickname())
                 .claim("role",user.getRole().name()).claim("clientIp",clientIp)
                 .claim(TOKEN_USE_CLAIM,ACCESS_TOKEN_USE).claim(SESSION_CLAIM,sessionId);
@@ -89,7 +89,7 @@ public class JwtTokenProvider {
 
     public boolean isOrcidToken(String token){return "orcid".equals(getClaims(token).get("authType",String.class));}
     public boolean matchesOrcidIdentity(String token,com.endpoint.frelog.domain.user.entity.User user){
-        var claims=getClaims(token);return user.getOrcid()!=null&&user.getOrcidIssuer()!=null&&("irade-user:"+user.getUserId()).equals(claims.getSubject())
+        var claims=getClaims(token);return user.getOrcid()!=null&&user.getOrcidIssuer()!=null&&("orcid-user:"+user.getUserId()).equals(claims.getSubject())
             &&user.getOrcid().equals(claims.get("orcid",String.class))&&user.getOrcidIssuer().equals(claims.get("orcidIssuer",String.class));
     }
 
@@ -103,10 +103,6 @@ public class JwtTokenProvider {
     }
     public String createCanvasAccessToken(String nickname,Integer tagNumber,Integer canvasId,String clientIp,String serverHash,long settingsRevision,long lifetimeMs) {
         return createAccessToken(DocumentScope.CANVAS,nickname,tagNumber,canvasId,clientIp,serverHash,settingsRevision,lifetimeMs);
-    }
-    public String createWorkspaceAccessToken(String nickname, Integer tagNumber, Integer workspaceId,
-                                             String clientIp, String serverHash, long settingsRevision) {
-        return createAccessToken(DocumentScope.WORKSPACE,nickname,tagNumber,workspaceId,clientIp,serverHash,settingsRevision,expirationMs);
     }
     public String createAccessToken(DocumentScope scope,String nickname,Integer tagNumber,Integer targetId,String clientIp,String serverHash,long settingsRevision,long lifetimeMs) {
         Date now = new Date();
@@ -131,84 +127,50 @@ public class JwtTokenProvider {
         return builder.signWith(key, Jwts.SIG.HS256).compact();
     }
 
-    public String createCanvasPasswordGrant(Long userId, Integer canvasId, long settingsRevision) {
-        return createPasswordGrant(DocumentScope.CANVAS, userId, canvasId, settingsRevision);
-    }
+    /** Claims of a signed password grant. A null rotation marks a reference held only by the server. */
+    public record PasswordGrant(String sessionId, Long rotation, Long userId, Integer spaceId, long revision) {}
 
-    public String createPasswordGrant(DocumentScope scope, Long userId, Integer targetId, long settingsRevision) {
+    public String createPasswordGrant(DocumentScope scope, Long userId, Integer targetId, long passwordRevision,
+                                      String sessionId, Long rotation, long lifetimeMs) {
         Date now = new Date();
-        Date validity = new Date(now.getTime() + CANVAS_PASSWORD_GRANT_EXPIRATION_MS);
-
-        return Jwts.builder()
+        var builder = Jwts.builder()
                 .subject(passwordGrantSubject(scope))
                 .claim("userId", userId)
                 .claim(scope.jwtIdClaim(), targetId)
-                .claim("settingsRevision", settingsRevision)
-                .claim("grantVersion", CANVAS_PASSWORD_GRANT_VERSION)
+                .claim("settingsRevision", passwordRevision)
+                .claim("grantVersion", PASSWORD_GRANT_VERSION)
+                .claim("grantSession", sessionId)
                 .issuedAt(now)
-                .expiration(validity)
-                .signWith(key, Jwts.SIG.HS256)
-                .compact();
+                .expiration(new Date(now.getTime() + lifetimeMs));
+        if (rotation != null) builder.claim("rotation", rotation);
+        return builder.signWith(key, Jwts.SIG.HS256).compact();
     }
 
-    /** Delegating entry to a sibling room never extends the original password proof. */
-    public String createInheritedCanvasPasswordGrant(String sourceToken, Long userId, Integer canvasId, long revision) {
-        Claims source=getClaims(sourceToken);
-        Date now=new Date();
-        Date validity=new Date(Math.min(source.getExpiration().getTime(),now.getTime()+CANVAS_PASSWORD_GRANT_EXPIRATION_MS));
-        return Jwts.builder().subject("canvas-password-grant").claim("userId",userId).claim("canvasId",canvasId)
-                .claim("settingsRevision",revision).claim("grantVersion",CANVAS_PASSWORD_GRANT_VERSION)
-                .issuedAt(now).expiration(validity).signWith(key,Jwts.SIG.HS256).compact();
-    }
-
-    public boolean validateCanvasPasswordGrant(String token, Long userId, Integer canvasId, long settingsRevision) {
-        return validatePasswordGrant(DocumentScope.CANVAS, token, userId, canvasId, settingsRevision);
-    }
-
-    public boolean validatePasswordGrant(DocumentScope scope, String token, Long userId, Integer targetId, long settingsRevision) {
-        if (token == null || token.isBlank()) return false;
-
+    /** Checks signature, kind and expiry only. Whether the grant is still current is decided by PasswordGrantService. */
+    public java.util.Optional<PasswordGrant> readPasswordGrant(DocumentScope scope, String token) {
+        if (token == null || token.isBlank()) return java.util.Optional.empty();
         try {
-            Claims claims = Jwts.parser()
-                    .verifyWith(key)
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
-            Object tokenUserId = claims.get("userId");
-            Object tokenTargetId = claims.get(scope.jwtIdClaim());
-            Object tokenSettingsRevision = claims.get("settingsRevision");
-            Object tokenGrantVersion = claims.get("grantVersion");
-            return passwordGrantSubject(scope).equals(claims.getSubject())
-                    && tokenUserId instanceof Number userIdNumber && userIdNumber.longValue() == userId
-                    && tokenTargetId instanceof Number targetIdNumber && targetIdNumber.intValue() == targetId
-                    && tokenSettingsRevision instanceof Number revisionNumber
-                    && revisionNumber.longValue() == settingsRevision
-                    && tokenGrantVersion instanceof Number grantVersionNumber
-                    && grantVersionNumber.longValue() == CANVAS_PASSWORD_GRANT_VERSION;
+            Claims claims = getClaims(token);
+            if (!passwordGrantSubject(scope).equals(claims.getSubject())
+                    || !(claims.get("grantVersion") instanceof Number version) || version.longValue() != PASSWORD_GRANT_VERSION
+                    || !(claims.get("userId") instanceof Number userId)
+                    || !(claims.get(scope.jwtIdClaim()) instanceof Number spaceId)
+                    || !(claims.get("settingsRevision") instanceof Number revision)
+                    || !(claims.get("grantSession") instanceof String sessionId)) return java.util.Optional.empty();
+            Long rotation = claims.get("rotation") instanceof Number number ? number.longValue() : null;
+            return java.util.Optional.of(new PasswordGrant(sessionId, rotation, userId.longValue(), spaceId.intValue(), revision.longValue()));
         } catch (JwtException | IllegalArgumentException e) {
-            return false;
+            return java.util.Optional.empty();
         }
     }
 
-    public long getCanvasPasswordGrantRemainingMs(String token) {
-        return getPasswordGrantRemainingMs(DocumentScope.CANVAS, token);
-    }
-
-    public long getPasswordGrantRemainingMs(DocumentScope scope, String token) {
-        Claims claims = getClaims(token);
-        Object version = claims.get("grantVersion");
-        if (!passwordGrantSubject(scope).equals(claims.getSubject())
-                || !(version instanceof Number number)
-                || number.longValue() != CANVAS_PASSWORD_GRANT_VERSION) {
-            throw new IllegalArgumentException("Invalid " + scope.wireName() + " password grant");
-        }
-        long remaining = claims.getExpiration().getTime() - System.currentTimeMillis();
-        if (remaining <= 0) throw new IllegalArgumentException("Expired " + scope.wireName() + " password grant");
-        return remaining;
+    public java.util.Optional<PasswordGrant> readPasswordGrant(DocumentScope scope, String token, Long userId, Integer spaceId, long revision) {
+        return readPasswordGrant(scope, token).filter(grant -> grant.userId().equals(userId)
+                && grant.spaceId().equals(spaceId) && grant.revision() == revision);
     }
 
     private static String passwordGrantSubject(DocumentScope scope) {
-        return scope == DocumentScope.WORKSPACE ? "workspace-password-grant" : "canvas-password-grant";
+        return scope.wireName() + "-password-grant";
     }
 
     public String getEmailFromToken(String token) {

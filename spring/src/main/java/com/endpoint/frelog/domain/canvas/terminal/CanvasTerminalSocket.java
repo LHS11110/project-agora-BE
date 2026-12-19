@@ -27,6 +27,7 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
     private final CanvasBotService bots;
     private final com.endpoint.frelog.domain.auth.session.AuthSessionService authSessions;
     private final ObjectMapper json=new ObjectMapper();
+    private final com.endpoint.frelog.domain.canvas.password.PasswordGrantService passwordGrants;
     private final ConcurrentHashMap<String,Ticket> tickets=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,Connection> connections=new ConcurrentHashMap<>();
     private final ScheduledExecutorService timer=Executors.newScheduledThreadPool(2,Thread.ofPlatform().daemon(true).name("terminal-watchdog-",0).factory());
@@ -42,7 +43,7 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
         volatile Ticket ticket;volatile CanvasRuntimeService.TerminalBridge bridge;volatile ScheduledFuture<?> monitor;
         Connection(WebSocketSession socket){this.socket=new ConcurrentWebSocketSessionDecorator(socket,5000,131072);}
     }
-    public CanvasTerminalSocket(CanvasRuntimeController access,CanvasRuntimeService runtime,JwtTokenProvider tokens,CustomUserDetailsService users,MfaService mfa,CanvasBotService bots,com.endpoint.frelog.domain.auth.session.AuthSessionService authSessions){this.authSessions=authSessions;this.access=access;this.runtime=runtime;this.tokens=tokens;this.users=users;this.mfa=mfa;this.bots=bots;}
+    public CanvasTerminalSocket(CanvasRuntimeController access,CanvasRuntimeService runtime,JwtTokenProvider tokens,CustomUserDetailsService users,MfaService mfa,CanvasBotService bots,com.endpoint.frelog.domain.auth.session.AuthSessionService authSessions,com.endpoint.frelog.domain.canvas.password.PasswordGrantService passwordGrants){this.passwordGrants=passwordGrants;this.authSessions=authSessions;this.access=access;this.runtime=runtime;this.tokens=tokens;this.users=users;this.mfa=mfa;this.bots=bots;}
     public Map<String,Object> issue(int canvas,String object,String grant,String authorization,String ip,CustomUserDetails user){
         return issue(DocumentScope.CANVAS,canvas,object,grant,authorization,ip,user,null);
     }
@@ -51,13 +52,13 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
     }
     public Map<String,Object> issue(DocumentScope scope,int canvas,String object,String grant,String authorization,String ip,CustomUserDetails user,Map<String,Object> account){
         if(scope==null||object==null||!object.matches("[a-zA-Z0-9_-]{1,128}")||authorization==null||!authorization.startsWith("Bearer "))throw new IllegalArgumentException("Invalid terminal ticket request");
-        CanvasDocument doc=scope==DocumentScope.CANVAS?access.authorizeTerminal(canvas,object,grant,user):access.authorizeTerminal(scope,canvas,object,grant,user);
+        CanvasDocument doc=access.authorizeTerminal(canvas,object,grant,user);
         boolean isAdmin=doc!=null&&CanvasGroupPermissions.admin(doc,user.getUserId());
         String nickname=user.getNickname()!=null?user.getNickname():"";
         tickets.entrySet().removeIf(e->e.getValue().expires<System.nanoTime());
         if(tickets.size()>=1024)throw new IllegalStateException("Terminal ticket capacity reached");
         byte[] bytes=new byte[32];random.nextBytes(bytes);String secret=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        var ticket=new Ticket(scope,canvas,object,grant,authorization.substring(7),ip,user,isAdmin,nickname,account);
+        var ticket=new Ticket(scope,canvas,object,passwordGrants.hold(scope,grant),authorization.substring(7),ip,user,isAdmin,nickname,account);
         if(!CanvasBotService.serviceToken(ticket.token)){
             if(!tokens.validateToken(ticket.token)||!tokens.isUserAccessToken(ticket.token))throw new SecurityException("Authentication expired");
             ticket.sessionId=tokens.getSessionId(ticket.token);ticket.email=tokens.getEmailFromToken(ticket.token);ticket.mfaVersion=tokens.getMfaVersion(ticket.token);
@@ -82,7 +83,7 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
                 c.ticket=ticket;validate(c);
                 int cols=node.path("cols").asInt(80),rows=node.path("rows").asInt(24);long offset=node.path("offset").asLong(0);
                 if(cols<2||cols>300||rows<2||rows>150||offset<0)throw new IllegalArgumentException("Invalid size");
-                var bridge=runtime.attachTerminal(ticket.scope.runtimeTargetId(ticket.canvas),ticket.user.getUserId(),ticket.object,cols,rows,offset,ticket.isAdmin,ticket.nickname,ticket.account,
+                var bridge=runtime.attachTerminal(ticket.canvas,ticket.user.getUserId(),ticket.object,cols,rows,offset,ticket.isAdmin,ticket.nickname,ticket.account,
                     frame->{try{send(c,frame);if(Boolean.TRUE.equals(frame.get("closed")))close(c,CloseStatus.NORMAL);}catch(Exception error){close(c,CloseStatus.SERVER_ERROR);}},
                     ()->close(c,CloseStatus.SERVER_ERROR));
                 c.bridge=bridge;if(c.closed.get()){bridge.close();return;}
@@ -103,7 +104,6 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
     private void validate(Connection c){
         var t=c.ticket;CustomUserDetails current;
         if(CanvasBotService.serviceToken(t.token)){
-            if(t.scope!=DocumentScope.CANVAS)throw new SecurityException("Bot tokens are canvas-only");
             var identity=bots.authenticate(t.token);
             if(identity==null||!bots.allowed(identity,"POST","/api/canvases/"+t.canvas+"/runtime/terminal"))throw new SecurityException("Bot revoked");
             current=identity.user();
@@ -112,7 +112,7 @@ public class CanvasTerminalSocket extends TextWebSocketHandler {
             current=(CustomUserDetails)users.loadUserByUsername(t.email);
             if(!current.isEnabled()||!current.isAccountNonLocked()||!Objects.equals(current.getUserId(),t.user.getUserId())||!mfa.acceptsVersion(current.getUserId(),t.mfaVersion))throw new SecurityException("Account revoked");
         }
-        CanvasDocument doc=t.scope==DocumentScope.CANVAS?access.authorizeTerminal(t.canvas,t.object,t.grant,current):access.authorizeTerminal(t.scope,t.canvas,t.object,t.grant,current);
+        CanvasDocument doc=access.authorizeTerminal(t.canvas,t.object,t.grant,current);
         if(doc!=null&&CanvasGroupPermissions.admin(doc,current.getUserId())!=t.isAdmin)throw new SecurityException("Terminal admin privilege changed");
     }
     private void send(Connection c,Map<String,Object> frame)throws Exception{if(!c.closed.get()&&c.socket.isOpen())c.socket.sendMessage(new TextMessage(json.writeValueAsString(frame)));}

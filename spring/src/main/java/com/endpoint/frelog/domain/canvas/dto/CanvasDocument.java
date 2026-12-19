@@ -17,11 +17,11 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class CanvasDocument {
     @JsonProperty("canvas-name")
-    @JsonAlias({"canvasName", "canvas_name", "workspace-name", "workspaceName", "workspace_name"})
+    @JsonAlias({"canvasName", "canvas_name"})
     private String canvasName;
 
     @JsonProperty("canvas-id")
-    @JsonAlias({"canvasId", "canvas_id", "workspace-id", "workspaceId", "workspace_id"})
+    @JsonAlias({"canvasId", "canvas_id"})
     private Integer canvasId;
 
     @JsonProperty("admin-user-id")

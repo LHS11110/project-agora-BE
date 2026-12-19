@@ -4,20 +4,17 @@ import com.endpoint.frelog.domain.canvas.dto.CanvasDocument;
 import com.endpoint.frelog.domain.canvas.dto.DocumentScope;
 import com.endpoint.frelog.domain.canvas.entity.SpaceInfo;
 import com.endpoint.frelog.domain.canvas.repository.CanvasInfoRepository;
-import com.endpoint.frelog.domain.canvas.repository.WorkspaceInfoRepository;
 import com.endpoint.frelog.global.exception.CustomException;
 import com.endpoint.frelog.global.exception.ErrorCode;
 import com.endpoint.frelog.global.security.CustomUserDetails;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.util.*;
 
-/** Read-only previews use the same live document and group visibility as the canvas or workspace. */
+/** Read-only previews use the same live document and group visibility as the canvas. */
 @Service
 public class CanvasPreviewService {
     private final CanvasInfoRepository repository;
-    private final WorkspaceInfoRepository workspaces;
     private final CanvasElasticsearchService elasticsearch;
     private final CanvasRedisDocumentReader redis;
     private static final Set<String> FIELDS = Set.of("kind", "x", "y", "width", "height", "rotation", "color",
@@ -27,13 +24,7 @@ public class CanvasPreviewService {
 
     public CanvasPreviewService(CanvasInfoRepository repository, CanvasElasticsearchService elasticsearch,
                                 CanvasRedisDocumentReader redis) {
-        this(repository, null, elasticsearch, redis);
-    }
-
-    @Autowired
-    public CanvasPreviewService(CanvasInfoRepository repository, WorkspaceInfoRepository workspaces,
-                                CanvasElasticsearchService elasticsearch, CanvasRedisDocumentReader redis) {
-        this.repository = repository; this.workspaces = workspaces; this.elasticsearch = elasticsearch; this.redis = redis;
+        this.repository = repository; this.elasticsearch = elasticsearch; this.redis = redis;
     }
 
     @Transactional
@@ -44,11 +35,8 @@ public class CanvasPreviewService {
     @Transactional
     public Map<String, Object> preview(DocumentScope scope, Integer id, CustomUserDetails user) {
         if (user == null || user.getUserId() == null) throw new CustomException(ErrorCode.UNAUTHORIZED);
-        SpaceInfo info = scope == DocumentScope.WORKSPACE
-                ? (workspaces == null ? Optional.<SpaceInfo>empty() : workspaces.findByIdWithPessimisticLock(id).map(SpaceInfo.class::cast))
-                        .orElseThrow(() -> new CustomException(scope.notFoundError()))
-                : repository.findByIdWithPessimisticLock(id)
-                        .orElseThrow(() -> new CustomException(scope.notFoundError()));
+        SpaceInfo info = repository.findByIdWithPessimisticLock(id)
+                .orElseThrow(() -> new CustomException(scope.notFoundError()));
         CanvasDocument doc = Boolean.TRUE.equals(info.getIsCached()) ? redis.read(scope, info)
                 : elasticsearch.getDocumentById(scope, id)
                     .orElseThrow(() -> new CustomException(scope.notFoundError()));

@@ -116,7 +116,7 @@ std::shared_ptr<Canvas> CanvasLifecycleMemory::getOrCreateCanvasWithLifecycleLoc
         return nullptr;
     }
 
-    std::string canvas_name = (key.scope == SpaceScope::Workspace ? "Workspace-" : "Canvas-") + std::to_string(key.id);
+    std::string canvas_name = "Canvas-" + std::to_string(key.id);
     int admin_uid = 0;
 
     if (canvas_doc->contains("canvas-name") && (*canvas_doc)["canvas-name"].is_string()) {

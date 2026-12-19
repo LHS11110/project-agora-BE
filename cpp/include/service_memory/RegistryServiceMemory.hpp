@@ -52,7 +52,7 @@ public:
     CanvasRedisAllocation getOrAllocateRedisAndSetCached(int canvasId, const std::string& cppServerIp, int cppServerPort);
     CanvasRedisAllocation getOrAllocateRedisAndSetCached(SpaceScope scope, int spaceId, const std::string& cppServerIp, int cppServerPort);
 
-    // Updates canvas_info / workspace_info: is_cached=0, redis_id=NULL, cpp_server_id=NULL
+    // Updates canvas_info: is_cached=0, redis_id=NULL, cpp_server_id=NULL
     bool updateCanvasUncached(int canvasId, const std::string& cppServerIp, int cppServerPort);
     bool updateCanvasUncached(SpaceScope scope, int spaceId, const std::string& cppServerIp, int cppServerPort);
 

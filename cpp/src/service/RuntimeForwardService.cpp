@@ -125,7 +125,13 @@ bool authorizeWithBroker(CanvasLifecycleMemory& canvases, const Json& request, s
     const std::string object_id = action == "notebook"
         ? request.value("notebook", std::string())
         : request.value("objectId", std::string());
-    if (!object_id.empty()) {
+    const bool ide_canvas_target = action != "notebook" && (
+        object_id == "ide-run-" + std::to_string(canvas_id)
+        || object_id == "ide-viz-python" || object_id == "ide-viz-cpp"
+        || object_id == "ide-viz-rust" || object_id == "ide-viz-java"
+        || object_id == "ide-viz-lean4"
+    );
+    if (!object_id.empty() && !ide_canvas_target) {
         const auto& items = document->value("items", Json::object());
         if (!items.is_object() || !items.contains(object_id) || !items[object_id].is_object()) {
             reason = "실행 대상 객체가 없거나 접근할 수 없습니다."; return false;
@@ -135,9 +141,16 @@ bool authorizeWithBroker(CanvasLifecycleMemory& canvases, const Json& request, s
             if (item.value("kind", std::string()) != "shape" || item.value("runtimeRole", std::string()) != "notebook") {
                 reason = "주피터 노트북 실행 객체가 아닙니다."; return false;
             }
-        } else if (!(item.value("kind", std::string()) == "code"
-                     || (item.value("kind", std::string()) == "text" && item.value("renderMode", std::string()) == "code"))) {
-            reason = "실행 가능한 코드 객체가 아닙니다."; return false;
+        } else {
+            const auto kind = item.value("kind", std::string());
+            const auto role = item.value("runtimeRole", std::string());
+            const auto fmt = item.value("format", std::string());
+            const bool runnable = kind == "code"
+                || (kind == "text" && item.value("renderMode", std::string()) == "code")
+                || (kind == "shape" && (role == "ide" || role == "code-viz" || fmt == "code-viz"));
+            if (!runnable) {
+                reason = "실행 가능한 코드 객체가 아닙니다."; return false;
+            }
         }
         CanvasAclScope acl(canvasGroupBitLayout(*document), {&execute_groups});
         if (!queryCanAccess(item, execute_groups, admin)) { reason = "브로커가 대상 객체의 실행 권한을 거부했습니다."; return false; }
@@ -203,8 +216,7 @@ private:
 
 Json managerRequest(const Json& request) {
     Json result = request;
-    const SpaceScope scope = parseSpaceScope(result.value("scope", std::string("canvas")));
-    result["canvasId"] = runtimeTargetId(scope, result["canvasId"].get<int>());
+    (void)parseSpaceScope(result.value("scope", std::string("canvas")));
     result.erase("scope");
     result.erase("userId");
     result.erase("settingsRevision");

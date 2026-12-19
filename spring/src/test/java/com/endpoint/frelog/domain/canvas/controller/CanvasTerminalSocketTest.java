@@ -20,9 +20,10 @@ class CanvasTerminalSocketTest {
  final CustomUserDetails user=mock(CustomUserDetails.class);
  final MfaService mfa=mock(MfaService.class);
  final com.endpoint.frelog.domain.auth.session.AuthSessionService sessions=mock(com.endpoint.frelog.domain.auth.session.AuthSessionService.class);
- final CanvasTerminalSocket handler=new CanvasTerminalSocket(access,runtime,tokens,users,mfa,mock(CanvasBotService.class),sessions);
+ final com.endpoint.frelog.domain.canvas.password.PasswordGrantService grants=mock(com.endpoint.frelog.domain.canvas.password.PasswordGrantService.class);
+ final CanvasTerminalSocket handler=new CanvasTerminalSocket(access,runtime,tokens,users,mfa,mock(CanvasBotService.class),sessions,grants);
  final ObjectMapper json=new ObjectMapper();
- @BeforeEach void auth(){when(user.getUserId()).thenReturn(7L);when(user.isEnabled()).thenReturn(true);when(user.isAccountNonLocked()).thenReturn(true);when(tokens.validateToken("token")).thenReturn(true);when(tokens.getUserIdFromToken("token")).thenReturn(7L);when(tokens.getClientIpFromToken("token")).thenReturn("127.0.0.1");when(tokens.getEmailFromToken("token")).thenReturn("test@example.invalid");when(users.loadUserByUsername("test@example.invalid")).thenReturn(user);when(mfa.accepts(7L,"token")).thenReturn(true);when(tokens.isUserAccessToken("token")).thenReturn(true);when(tokens.getSessionId("token")).thenReturn("sid");when(sessions.isActive("sid",7L)).thenReturn(true);when(mfa.acceptsVersion(7L,null)).thenReturn(true);}
+ @BeforeEach void auth(){when(grants.hold(any(),eq("grant"))).thenReturn("held");when(user.getUserId()).thenReturn(7L);when(user.isEnabled()).thenReturn(true);when(user.isAccountNonLocked()).thenReturn(true);when(tokens.validateToken("token")).thenReturn(true);when(tokens.getUserIdFromToken("token")).thenReturn(7L);when(tokens.getClientIpFromToken("token")).thenReturn("127.0.0.1");when(tokens.getEmailFromToken("token")).thenReturn("test@example.invalid");when(users.loadUserByUsername("test@example.invalid")).thenReturn(user);when(mfa.accepts(7L,"token")).thenReturn(true);when(tokens.isUserAccessToken("token")).thenReturn(true);when(tokens.getSessionId("token")).thenReturn("sid");when(sessions.isActive("sid",7L)).thenReturn(true);when(mfa.acceptsVersion(7L,null)).thenReturn(true);}
  @AfterEach void clean(){handler.destroy();}
  WebSocketSession socket(String id,String ip)throws Exception{var s=mock(WebSocketSession.class);when(s.getId()).thenReturn(id);when(s.getAttributes()).thenReturn(Map.of("clientIp",ip));when(s.isOpen()).thenReturn(true);handler.afterConnectionEstablished(s);return s;}
  String ticket(){return (String)handler.issue(42,"object","grant","Bearer token","127.0.0.1",user).get("ticket");}
@@ -44,12 +45,13 @@ class CanvasTerminalSocketTest {
  @Test void permissionRevocationClosesAnExistingSocket()throws Exception{
   var bridge=mock(CanvasRuntimeService.TerminalBridge.class);when(runtime.attachTerminal(anyInt(),anyLong(),anyString(),anyInt(),anyInt(),anyLong(),anyBoolean(),anyString(),any(),any(),any())).thenReturn(bridge);
   String ticket=ticket();var socket=socket("live","127.0.0.1");attach(socket,ticket);
-  doThrow(new SecurityException("permission revoked")).when(access).authorizeTerminal(42,"object","grant",user);
+  doThrow(new SecurityException("permission revoked")).when(access).authorizeTerminal(42,"object","held",user);
   verify(socket,timeout(4000)).close(CloseStatus.POLICY_VIOLATION);verify(bridge).close();
  }
  @Test void adminDemotionMidSessionClosesTerminalSocket()throws Exception{
   var doc=new CanvasDocument("Canvas",42,7L,null,"default");
   when(access.authorizeTerminal(42,"mgmt-terminal-vm-1","grant",user)).thenReturn(doc);
+  when(access.authorizeTerminal(42,"mgmt-terminal-vm-1","held",user)).thenReturn(doc);
   when(user.getNickname()).thenReturn("Leader");
   var bridge=mock(CanvasRuntimeService.TerminalBridge.class);
   when(runtime.attachTerminal(eq(42),eq(7L),eq("mgmt-terminal-vm-1"),eq(80),eq(24),eq(0L),eq(true),eq("Leader"),isNull(),any(),any())).thenReturn(bridge);

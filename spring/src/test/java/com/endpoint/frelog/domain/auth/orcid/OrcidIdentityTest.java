@@ -1,4 +1,4 @@
-package com.endpoint.frelog.domain.irade;
+package com.endpoint.frelog.domain.auth.orcid;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 class OrcidIdentityTest {

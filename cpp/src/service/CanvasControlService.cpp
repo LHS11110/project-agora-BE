@@ -15,9 +15,9 @@ void writeInvalidId(HttpApi::Response& res) {
 
 void registerScopedControlRoutes(HttpApi& api, CanvasLifecycleMemory& canvas_pool,
                                SpaceScope scope, const std::string& prefix) {
-    const std::string id_key = scope == SpaceScope::Workspace ? "workspace_id" : "canvas_id";
-    const std::string name_key = scope == SpaceScope::Workspace ? "workspace_name" : "canvas_name";
-    const std::string list_key = scope == SpaceScope::Workspace ? "workspaces" : "canvases";
+    const std::string id_key = "canvas_id";
+    const std::string name_key = "canvas_name";
+    const std::string list_key = "canvases";
 
     api.remove(prefix + R"(/(\d+))", [&canvas_pool, scope, id_key](const HttpApi::Request& req, HttpApi::Response& res) {
         int space_id = 0;
@@ -82,5 +82,4 @@ void registerScopedControlRoutes(HttpApi& api, CanvasLifecycleMemory& canvas_poo
 
 void CanvasControlService::registerRoutes(HttpApi& api) {
     registerScopedControlRoutes(api, canvas_pool_, SpaceScope::Canvas, "/api/canvas");
-    registerScopedControlRoutes(api, canvas_pool_, SpaceScope::Workspace, "/api/workspace");
 }

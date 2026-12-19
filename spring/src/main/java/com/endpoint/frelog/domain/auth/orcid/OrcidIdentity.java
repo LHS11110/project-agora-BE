@@ -1,4 +1,4 @@
-package com.endpoint.frelog.domain.irade;
+package com.endpoint.frelog.domain.auth.orcid;
 
 /** ISO 7064 MOD 11-2 validation supplements the server-verified OAuth response; IDs are never accepted as login proof. */
 public record OrcidIdentity(String id,String name,String issuer) {

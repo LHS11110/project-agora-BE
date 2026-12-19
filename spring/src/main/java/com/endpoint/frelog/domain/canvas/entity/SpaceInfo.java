@@ -6,7 +6,7 @@ import com.endpoint.frelog.domain.loadbalancer.entity.ServerInfo;
 import java.time.LocalDateTime;
 
 /**
- * Common metadata contract implemented by both {@link CanvasInfo} and {@link WorkspaceInfo}.
+ * Metadata contract of a collaborative document, implemented by {@link CanvasInfo}.
  */
 public interface SpaceInfo {
     Integer getSpaceId();

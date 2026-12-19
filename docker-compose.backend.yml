@@ -97,7 +97,6 @@ services:
       ES_SCHEME: https
       ES_CA_CERT: /run/certs/elasticsearch-ca.crt
       ES_INDEX: ${ES_INDEX:-canvas}
-      ES_IRADE_WORKSPACE_INDEX: ${ES_IRADE_WORKSPACE_INDEX:-workspace}
       ES_SEARCH_INDEX: ${ES_SEARCH_INDEX:-canvas-search}
       ES_SEMANTIC_SEARCH_ENABLED: ${ES_SEMANTIC_SEARCH_ENABLED:-true}
       SEARCH_EMBEDDING_URL: ${SEARCH_EMBEDDING_URL:-https://agora-nginx:8444/internal/search/embedding}
@@ -209,7 +208,6 @@ services:
       ES_SCHEME: https
       ES_CA_CERT: /run/certs/elasticsearch-ca.crt
       ES_INDEX: ${ES_INDEX:-canvas}
-      ES_IRADE_WORKSPACE_INDEX: ${ES_IRADE_WORKSPACE_INDEX:-workspace}
       ES_USER_NAME: ${ES_USER_NAME:-agora_user}
       ES_USER_PASSWORD: ${ES_USER_PASSWORD:?Set ES_USER_PASSWORD in .env}
       ES_LOG_INDEX: ${ES_LOG_INDEX:-agora-logs}
