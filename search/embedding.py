@@ -3,7 +3,7 @@ from pathlib import Path
 import threading
 import numpy as np
 import onnxruntime as ort
-from tokenizers import Tokenizer
+from tokenizers import Padding, Tokenizer, Truncation
 
 
 class E5:
@@ -16,9 +16,10 @@ class E5:
         options.inter_op_num_threads = 1
         if not 1 <= options.intra_op_num_threads <= 16: raise ValueError('Embedding threads must be 1..16')
         self.session = ort.InferenceSession(str(root / 'model.onnx'), sess_options=options, providers=['CPUExecutionProvider'])
-        self.tokenizer = Tokenizer.from_file(str(root / 'tokenizer.json'))
-        self.tokenizer.enable_truncation(max_length=512)
-        self.tokenizer.enable_padding(pad_id=1, pad_token='<pad>')
+        tokenizer = Tokenizer.from_file(str(root / 'tokenizer.json'))
+        tokenizer.truncation = Truncation(max_length=512)
+        tokenizer.padding = Padding(pad_id=1, pad_token='<pad>')
+        self.tokenizer = tokenizer.compile()
         self.lock = threading.Lock()
     def encode(self, texts, kind='query'):
         if not isinstance(texts, list) or kind not in ('query', 'passage') or not 1 <= len(texts) <= 8: raise ValueError('Invalid embedding batch')
