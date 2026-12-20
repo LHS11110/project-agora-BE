@@ -76,6 +76,26 @@ public class CanvasRuntimeController {
                 .body(runtime.resources(canvasId, request.template(), request.revision()));
     }
 
+    public record BackendRequest(String backend, Long revision, String passwordGrant) {}
+
+    @PutMapping("/{canvasId}/runtime/backend")
+    public ResponseEntity<Map<String, Object>> backend(@PathVariable Integer canvasId,
+            @RequestBody BackendRequest request, @AuthenticationPrincipal CustomUserDetails user) {
+        authorize(canvasId, request.passwordGrant(), user, "manage_runtime");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(runtime.backend(canvasId, request.backend(), request.revision()));
+    }
+
+    public record GpuRequest(String passwordGrant, Map<String, Object> request) {}
+
+    @PostMapping("/{canvasId}/runtime/gpu")
+    public ResponseEntity<Map<String, Object>> gpu(@PathVariable Integer canvasId,
+            @RequestBody GpuRequest request, @AuthenticationPrincipal CustomUserDetails user) {
+        authorize(canvasId, request.passwordGrant(), user, "execute");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(runtime.gpu(canvasId, request.request() == null ? Map.of("operation", "status") : request.request()));
+    }
+
     public record DiskRequest(Integer sizeGiB, Long revision, String passwordGrant) {}
 
     @PutMapping("/{canvasId}/runtime/disk")
@@ -365,6 +385,13 @@ public class CanvasRuntimeController {
 
     public CanvasDocument authorizeTerminalAccount(DocumentScope scope, Integer spaceId, String passwordGrant, CustomUserDetails user) {
         return authorize(scope, spaceId, passwordGrant, user, "execute", null);
+    }
+
+    public CanvasDocument authorizeDesktop(DocumentScope scope, Integer spaceId, String objectId, String passwordGrant, CustomUserDetails user) {
+        if (objectId != null && objectId.matches("desktop-service-[a-zA-Z0-9_-]{1,100}")) {
+            return authorize(scope, spaceId, passwordGrant, user, "execute", null);
+        }
+        return authorizeRuntimeObject(scope, spaceId, objectId, passwordGrant, user, "desktop");
     }
 
     private CanvasDocument authorizeRuntimeObject(Integer canvasId, String objectId, String passwordGrant, CustomUserDetails user,String role) {

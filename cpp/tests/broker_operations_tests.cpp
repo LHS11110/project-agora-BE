@@ -185,6 +185,12 @@ void operations(){
  AGORA_CHECK(ide_created.items["ide"]["runtimeRole"]=="ide"&&ide_created.items["ide"]["ideOpenPath"]=="/src/main.py");
  auto bad_ide=ide;bad_ide["ideRootPath"]="/../etc";reject(Json::array({{{"action","create"},{"id","bad-ide"},{"patch",bad_ide}}}));
  auto bad_ide_role=shape;bad_ide_role["ideOpenPath"]="/main.py";reject(Json::array({{{"action","create"},{"id","bad-ide-role"},{"patch",bad_ide_role}}}));
+ auto desktop=shape;desktop["runtimeRole"]="desktop";desktop["desktopMode"]="shared";desktop["desktopSession"]="review_1";desktop["desktopResolution"]="1280x720";
+ auto desk_created=run(Json::array({{{"action","create"},{"id","desktop"},{"patch",desktop}}}));
+ AGORA_CHECK(desk_created.items["desktop"]["runtimeRole"]=="desktop"&&desk_created.items["desktop"]["desktopMode"]=="shared");
+ auto bad_desk_mode=desktop;bad_desk_mode["desktopMode"]="public";reject(Json::array({{{"action","create"},{"id","bad-desk-mode"},{"patch",bad_desk_mode}}}));
+ auto bad_desk_session=desktop;bad_desk_session["desktopSession"]="../escape";reject(Json::array({{{"action","create"},{"id","bad-desk-session"},{"patch",bad_desk_session}}}));
+ auto bad_desk_role=shape;bad_desk_role["desktopMode"]="shared";reject(Json::array({{{"action","create"},{"id","bad-desk-role"},{"patch",bad_desk_role}}}));
  auto output=shape;output["runtimeRole"]="output";
  output["runtimeResults"]=Json::array({{{"runId","run-1"},{"codeId","code-1"},{"createdAt",123},{"exitCode",0},{"output","hello\n"},{"timedOut",false},{"truncated",false}}});
  auto saved=run(Json::array({{{"action","create"},{"id","result"},{"patch",output}}}));

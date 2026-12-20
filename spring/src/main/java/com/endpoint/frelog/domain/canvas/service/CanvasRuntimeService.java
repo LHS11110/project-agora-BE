@@ -206,6 +206,112 @@ public class CanvasRuntimeService {
         public void close(){closed=true;try{channel.close();}catch(IOException ignored){}}
     }
 
+    public Map<String, Object> desktop(Integer canvasId, Map<String, Object> request) {
+        if (canvasId == null || canvasId <= 0 || request == null) {
+            throw new IllegalArgumentException("Invalid desktop request");
+        }
+        Map<String, Object> payload = new java.util.HashMap<>();
+        payload.put("action", "desktop");
+        payload.put("canvasId", canvasId);
+        payload.put("request", request);
+        return exchange(payload);
+    }
+
+    public DesktopBridge attachDesktop(Integer canvasId, Long owner, String mode, String sessionId,
+                                       int width, int height, boolean isAdmin, String nickname,
+                                       java.util.function.Consumer<byte[]> onBinary,
+                                       java.util.function.Consumer<Map<String, Object>> onAck,
+                                       Runnable disconnected) throws IOException {
+        Map<String, Object> initial = new java.util.HashMap<>();
+        initial.put("action", "desktop_attach");
+        initial.put("canvasId", canvasId);
+        initial.put("owner", owner);
+        initial.put("mode", mode);
+        initial.put("sessionId", sessionId);
+        initial.put("width", width);
+        initial.put("height", height);
+        initial.put("isAdmin", isAdmin);
+        initial.put("nickname", nickname == null ? "" : nickname);
+        return new DesktopBridge(initial, onBinary, onAck, disconnected);
+    }
+
+    public final class DesktopBridge implements AutoCloseable {
+        private final SocketChannel channel;
+        private final Object writer = new Object();
+        private volatile boolean closed;
+
+        DesktopBridge(Map<String, Object> initial,
+                      java.util.function.Consumer<byte[]> onBinary,
+                      java.util.function.Consumer<Map<String, Object>> onAck,
+                      Runnable disconnected) throws IOException {
+            channel = SocketChannel.open(StandardProtocolFamily.UNIX);
+            try {
+                channel.connect(UnixDomainSocketAddress.of(socketPath));
+                byte[] header = (json.writeValueAsString(initial) + "\n").getBytes(StandardCharsets.UTF_8);
+                var buf = ByteBuffer.wrap(header);
+                while (buf.hasRemaining()) channel.write(buf);
+            } catch (IOException error) {
+                channel.close();
+                throw error;
+            }
+            Thread.ofVirtual().name("desktop-stream").start(() -> {
+                try {
+                    var ackLine = new ByteArrayOutputStream();
+                    var input = ByteBuffer.allocate(32768);
+                    boolean acked = false;
+                    while (!closed) {
+                        int count = channel.read(input);
+                        if (count < 0) break;
+                        input.flip();
+                        if (!acked) {
+                            while (input.hasRemaining() && !acked) {
+                                byte b = input.get();
+                                if (b == '\n') {
+                                    Map<String, Object> ack = json.readValue(ackLine.toByteArray(), new TypeReference<>() {});
+                                    acked = true;
+                                    onAck.accept(ack);
+                                    if (!Boolean.TRUE.equals(ack.get("ok"))) return;
+                                } else {
+                                    if (ackLine.size() >= 65536) throw new IOException("Desktop ack too large");
+                                    ackLine.write(b);
+                                }
+                            }
+                            if (acked && input.hasRemaining()) {
+                                byte[] tail = new byte[input.remaining()];
+                                input.get(tail);
+                                onBinary.accept(tail);
+                            }
+                        } else if (input.hasRemaining()) {
+                            byte[] chunk = new byte[input.remaining()];
+                            input.get(chunk);
+                            onBinary.accept(chunk);
+                        }
+                        input.clear();
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    close();
+                    disconnected.run();
+                }
+            });
+        }
+
+        public void sendBytes(byte[] bytes) throws IOException {
+            if (bytes == null || bytes.length == 0) return;
+            synchronized (writer) {
+                if (closed) throw new IOException("Desktop closed");
+                var buf = ByteBuffer.wrap(bytes);
+                while (buf.hasRemaining()) channel.write(buf);
+            }
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+            try { channel.close(); } catch (IOException ignored) {}
+        }
+    }
+
     public Map<String,Object> notebook(Integer canvasId,String objectId,String operation,String code) {
         return notebook(canvasId,objectId,operation,code,null,null);
     }
@@ -458,6 +564,21 @@ public class CanvasRuntimeService {
             throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "VM 리소스 템플릿과 설정 버전을 확인하세요.");
         }
         return exchange(Map.of("canvasId", canvasId, "action", "resources_set", "template", template, "revision", revision));
+    }
+
+    public Map<String, Object> backend(Integer canvasId, String backend, Long revision) {
+        if (backend == null || !Set.of("cloud-hypervisor", "qemu").contains(backend) || revision == null || revision < 0) {
+            throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "VM 백엔드와 설정 버전을 확인하세요.");
+        }
+        return exchange(Map.of("canvasId", canvasId, "action", "backend_set", "backend", backend, "revision", revision));
+    }
+
+    public Map<String, Object> gpu(Integer canvasId, Map<String, Object> request) {
+        if (request == null || !(request.getOrDefault("operation", "status") instanceof String op)
+                || !Set.of("status", "cuda_check", "python_cuda", "jobs").contains(op)) {
+            throw new CustomException(ErrorCode.INVALID_INPUT_VALUE, "GPU 요청을 확인하세요.");
+        }
+        return exchange(Map.of("canvasId", canvasId, "action", "gpu", "request", request));
     }
 
     public Map<String, Object> disk(Integer canvasId, Integer sizeGiB, Long revision) {

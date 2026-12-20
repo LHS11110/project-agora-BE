@@ -93,6 +93,7 @@ public class SecurityConfig {
                                 "/api/auth/orcid/session",
                                 "/internal/canvas/socket",
                                 "/api/terminal/ws",
+                                "/api/desktop/ws",
                                 "/api/auth/qr/start",
                                 "/api/auth/qr/poll",
                                 "/api/auth/qr/cancel",

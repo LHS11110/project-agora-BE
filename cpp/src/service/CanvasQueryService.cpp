@@ -261,9 +261,9 @@ Json CanvasQueryService::query(const Json& input, const OutputHandler& on_output
             const auto management=event.value("management",Json::object());
             if(!management.is_object())throw std::invalid_argument("RUNTIME_REQUEST_INVALID");
             const auto operation=management.value("action",std::string());
-            const std::unordered_set<std::string> allowed={"settings_get","settings_set","resources_set","disk_set","lifetime_set","java_dependencies","reset"};
+            const std::unordered_set<std::string> allowed={"settings_get","settings_set","resources_set","backend_set","disk_set","lifetime_set","java_dependencies","reset","gpu"};
             if(!allowed.count(operation))throw std::invalid_argument("RUNTIME_REQUEST_INVALID");
-            if(!admin&&(operation=="settings_get"?groups.empty():(write_groups.empty()||execute_groups.empty())))throw std::invalid_argument("RUNTIME_EXECUTION_DENIED");
+            if(!admin&&(operation=="settings_get"?groups.empty():operation=="gpu"?execute_groups.empty():(write_groups.empty()||execute_groups.empty())))throw std::invalid_argument("RUNTIME_EXECUTION_DENIED");
             Json payload=management;payload["canvasId"]=id;
             lock.unlock();
             const auto result=RuntimeKernelClient(runtime_socket_).request(payload);
