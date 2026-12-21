@@ -222,6 +222,16 @@ public class CanvasRuntimeService {
                                        java.util.function.Consumer<byte[]> onBinary,
                                        java.util.function.Consumer<Map<String, Object>> onAck,
                                        Runnable disconnected) throws IOException {
+        return attachDesktop(canvasId, owner, mode, sessionId, width, height, isAdmin, nickname,
+                false, "rfb", 5000, 60, onBinary, onAck, disconnected);
+    }
+
+    public DesktopBridge attachDesktop(Integer canvasId, Long owner, String mode, String sessionId,
+                                       int width, int height, boolean isAdmin, String nickname,
+                                       boolean webCodecs, String transport, int bitrateKbps, int fps,
+                                       java.util.function.Consumer<byte[]> onBinary,
+                                       java.util.function.Consumer<Map<String, Object>> onAck,
+                                       Runnable disconnected) throws IOException {
         Map<String, Object> initial = new java.util.HashMap<>();
         initial.put("action", "desktop_attach");
         initial.put("canvasId", canvasId);
@@ -232,6 +242,10 @@ public class CanvasRuntimeService {
         initial.put("height", height);
         initial.put("isAdmin", isAdmin);
         initial.put("nickname", nickname == null ? "" : nickname);
+        initial.put("webCodecs", webCodecs);
+        initial.put("transport", "rfb".equals(transport) ? "rfb" : "auto");
+        initial.put("bitrateKbps", Math.max(500, Math.min(20000, bitrateKbps)));
+        initial.put("fps", Math.max(15, Math.min(60, fps)));
         return new DesktopBridge(initial, onBinary, onAck, disconnected);
     }
 
@@ -257,8 +271,13 @@ public class CanvasRuntimeService {
             Thread.ofVirtual().name("desktop-stream").start(() -> {
                 try {
                     var ackLine = new ByteArrayOutputStream();
-                    var input = ByteBuffer.allocate(32768);
+                    var input = ByteBuffer.allocate(131072);
                     boolean acked = false;
+                    boolean framedH264 = false;
+                    var frameBuf = new ByteArrayOutputStream();
+                    int expectedLen = -1;
+                    byte[] lenBytes = new byte[4];
+                    int lenPos = 0;
                     while (!closed) {
                         int count = channel.read(input);
                         if (count < 0) break;
@@ -269,6 +288,7 @@ public class CanvasRuntimeService {
                                 if (b == '\n') {
                                     Map<String, Object> ack = json.readValue(ackLine.toByteArray(), new TypeReference<>() {});
                                     acked = true;
+                                    framedH264 = "h264".equals(ack.get("transport"));
                                     onAck.accept(ack);
                                     if (!Boolean.TRUE.equals(ack.get("ok"))) return;
                                 } else {
@@ -276,15 +296,42 @@ public class CanvasRuntimeService {
                                     ackLine.write(b);
                                 }
                             }
-                            if (acked && input.hasRemaining()) {
-                                byte[] tail = new byte[input.remaining()];
-                                input.get(tail);
-                                onBinary.accept(tail);
+                        }
+                        if (acked && input.hasRemaining()) {
+                            if (framedH264) {
+                                // Emit exact length-prefixed H.264 access units so WebCodecs receives complete frames.
+                                while (input.hasRemaining()) {
+                                    if (expectedLen < 0) {
+                                        lenBytes[lenPos++] = input.get();
+                                        if (lenPos == 4) {
+                                            expectedLen = ((lenBytes[0] & 0xFF) << 24)
+                                                | ((lenBytes[1] & 0xFF) << 16)
+                                                | ((lenBytes[2] & 0xFF) << 8)
+                                                | (lenBytes[3] & 0xFF);
+                                            lenPos = 0;
+                                            if (expectedLen <= 0 || expectedLen > 2 * 1024 * 1024) {
+                                                throw new IOException("Invalid H.264 frame size: " + expectedLen);
+                                            }
+                                            frameBuf.reset();
+                                        }
+                                    } else {
+                                        int need = expectedLen - frameBuf.size();
+                                        int take = Math.min(need, input.remaining());
+                                        byte[] slice = new byte[take];
+                                        input.get(slice);
+                                        frameBuf.write(slice);
+                                        if (frameBuf.size() == expectedLen) {
+                                            onBinary.accept(frameBuf.toByteArray());
+                                            frameBuf.reset();
+                                            expectedLen = -1;
+                                        }
+                                    }
+                                }
+                            } else {
+                                byte[] chunk = new byte[input.remaining()];
+                                input.get(chunk);
+                                onBinary.accept(chunk);
                             }
-                        } else if (input.hasRemaining()) {
-                            byte[] chunk = new byte[input.remaining()];
-                            input.get(chunk);
-                            onBinary.accept(chunk);
                         }
                         input.clear();
                     }
@@ -298,10 +345,14 @@ public class CanvasRuntimeService {
 
         public void sendBytes(byte[] bytes) throws IOException {
             if (bytes == null || bytes.length == 0) return;
+            sendBuffer(ByteBuffer.wrap(bytes));
+        }
+
+        public void sendBuffer(ByteBuffer payload) throws IOException {
+            if (payload == null || !payload.hasRemaining()) return;
             synchronized (writer) {
                 if (closed) throw new IOException("Desktop closed");
-                var buf = ByteBuffer.wrap(bytes);
-                while (buf.hasRemaining()) channel.write(buf);
+                while (payload.hasRemaining()) channel.write(payload);
             }
         }
 

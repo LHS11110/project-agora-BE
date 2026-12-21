@@ -88,6 +88,7 @@ public class CanvasDesktopSocket extends AbstractWebSocketHandler {
         final AtomicBoolean closed = new AtomicBoolean();
         volatile Ticket ticket;
         volatile CanvasRuntimeService.DesktopBridge bridge;
+        volatile String transport = "rfb";
         volatile ScheduledFuture<?> monitor;
         volatile double cursorX = -1, cursorY = -1;
         volatile boolean clicking = false;
@@ -95,7 +96,7 @@ public class CanvasDesktopSocket extends AbstractWebSocketHandler {
 
         Connection(String id, WebSocketSession socket) {
             this.id = id;
-            this.socket = new ConcurrentWebSocketSessionDecorator(socket, 5000, 1024 * 1024);
+            this.socket = new ConcurrentWebSocketSessionDecorator(socket, 5000, 2 * 1024 * 1024);
         }
     }
 
@@ -158,7 +159,7 @@ public class CanvasDesktopSocket extends AbstractWebSocketHandler {
     @Override
     public void afterConnectionEstablished(WebSocketSession socket) throws Exception {
         socket.setTextMessageSizeLimit(16384);
-        socket.setBinaryMessageSizeLimit(1024 * 1024);
+        socket.setBinaryMessageSizeLimit(2 * 1024 * 1024);
         if (connections.size() >= 64) {
             socket.close(CloseStatus.SERVICE_OVERLOAD);
             return;
@@ -213,6 +214,10 @@ public class CanvasDesktopSocket extends AbstractWebSocketHandler {
                 }
                 int width = Math.max(640, Math.min(1920, node.path("width").asInt(1280)));
                 int height = Math.max(480, Math.min(1080, node.path("height").asInt(720)));
+                boolean webCodecs = node.path("webCodecs").asBoolean(false);
+                String transport = "rfb".equals(node.path("transport").asText("auto")) ? "rfb" : "auto";
+                int bitrateKbps = Math.max(500, Math.min(20000, node.path("bitrateKbps").asInt(5000)));
+                int fps = Math.max(15, Math.min(60, node.path("fps").asInt(60)));
                 c.ticket = ticket;
                 String roomKey = ticket.roomKey();
                 rooms.computeIfAbsent(roomKey, k -> new CopyOnWriteArraySet<>()).add(c);
@@ -225,6 +230,10 @@ public class CanvasDesktopSocket extends AbstractWebSocketHandler {
                     height,
                     ticket.isAdmin,
                     ticket.nickname,
+                    webCodecs,
+                    transport,
+                    bitrateKbps,
+                    fps,
                     bytes -> sendBinary(c, bytes),
                     ack -> {
                         if (!Boolean.TRUE.equals(ack.get("ok"))) {
@@ -235,7 +244,8 @@ public class CanvasDesktopSocket extends AbstractWebSocketHandler {
                             ));
                             close(c, CloseStatus.NORMAL);
                         } else {
-                            sendJson(c, Map.of("type", "ready", "selfId", c.id, "color", ticket.color, "mode", ticket.mode, "info", ack));
+                            c.transport = "h264".equals(ack.get("transport")) ? "h264" : "rfb";
+                            sendJson(c, Map.of("type", "ready", "selfId", c.id, "color", ticket.color, "mode", ticket.mode, "transport", c.transport, "info", ack));
                             if ("shared".equals(ticket.mode)) broadcastCursors(roomKey);
                         }
                     },
@@ -264,6 +274,11 @@ public class CanvasDesktopSocket extends AbstractWebSocketHandler {
                 broadcastCursors(c.ticket.roomKey());
             } else if ("close".equals(type)) {
                 close(c, CloseStatus.NORMAL);
+            } else if ("h264".equals(c.transport) && c.bridge != null
+                    && Set.of("ptr", "wheel", "key", "keyframe", "bitrate").contains(type)) {
+                if (c.ticket.viewOnly && Set.of("ptr", "wheel", "key").contains(type)) return;
+                byte[] line = (message.getPayload() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                c.bridge.sendBuffer(ByteBuffer.wrap(line));
             }
         } catch (Exception ex) {
             sendJson(c, Map.of("type", "error", "code", "DESKTOP_ERROR", "message", ex.getMessage() == null ? "원격 데스크톱 오류" : ex.getMessage()));
@@ -275,11 +290,8 @@ public class CanvasDesktopSocket extends AbstractWebSocketHandler {
     protected void handleBinaryMessage(WebSocketSession socket, BinaryMessage message) {
         var c = connections.get(socket.getId());
         if (c == null || c.closed.get() || c.bridge == null) return;
-        ByteBuffer payload = message.getPayload();
-        byte[] bytes = new byte[payload.remaining()];
-        payload.get(bytes);
         try {
-            c.bridge.sendBytes(bytes);
+            c.bridge.sendBuffer(message.getPayload());
         } catch (Exception ex) {
             close(c, CloseStatus.SERVER_ERROR);
         }
